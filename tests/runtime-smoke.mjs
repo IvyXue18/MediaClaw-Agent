@@ -41,7 +41,7 @@ async function waitForBrokerHealth(port, timeoutMs = 15_000) {
   );
 }
 
-async function waitForBrokerShutdown(port, timeoutMs = 3_000) {
+async function waitForBrokerShutdown(port, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
@@ -145,9 +145,11 @@ const child = spawn(
     env: {
       ...process.env,
       MEDIACLAW_AGENT_ENGINE_HOME: engineHome,
-      MEDIACLAW_AGENT_BROKER_IDLE_MS: "500",
-      MEDIACLAW_AGENT_ADAPTER_SWEEP_MS: "100",
-      MEDIACLAW_AGENT_ADAPTER_TTL_MS: "500",
+      // Short enough to prove the Broker exits on its own, long enough for slow runners (macOS on
+      // Intel) to finish the checks below before it does.
+      MEDIACLAW_AGENT_BROKER_IDLE_MS: "3000",
+      MEDIACLAW_AGENT_ADAPTER_SWEEP_MS: "200",
+      MEDIACLAW_AGENT_ADAPTER_TTL_MS: "3000",
       MEDIACLAW_AGENT_DISABLE_UPDATE_CHECK: "1",
       MEDIACLAW_AGENT_HOST: "codex",
       MEDIACLAW_AGENT_PORT: String(port),
