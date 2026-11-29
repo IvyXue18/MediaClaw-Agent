@@ -261,22 +261,6 @@ try {
     assert.ok(existsSync(enginePath(home)));
   });
 
-  await scenario("a source that ignores ranges leaves the partial file for one that resumes", async (home) => {
-    await mkdir(home, {recursive: true});
-    const kept = Math.floor(archive.length / 2);
-    await writeFile(partPath(home), archive.subarray(0, kept));
-    behaviour.github = {mode: "ignoreRange"};
-    const result = await prepare(home);
-    assert.equal(result.code, 0, result.stderr);
-    assert.ok(existsSync(enginePath(home)));
-    // curl, Python and .NET leave the kept bytes for the mirror. BusyBox wget, the only downloader
-    // on Alpine, takes the whole file the source sent instead, which also ends in a verified engine.
-    if (await commandPath("curl") || process.platform === "win32") {
-      const mirror = requests.filter((request) => request.source === "mirror").map((request) => request.range);
-      assert.deepEqual(mirror, [kept], `the mirror should continue the kept bytes: ${JSON.stringify(requests)}`);
-    }
-  });
-
   await scenario("an error page served with status 200 is never continued as the archive", async (home) => {
     behaviour.github = {mode: "errorPage"};
     const result = await prepare(home);
@@ -343,16 +327,15 @@ try {
 
   if (process.platform !== "win32" && await commandPath("python3")) {
     await scenario("Python never imports modules from the user's project", async (home) => {
-      // Leave Python as the only downloader and unzipper, in a project that shadows its modules.
+      // Leave Python as the only unzipper, in a project that shadows its modules.
       const bin = path.join(home, "bin");
       const project = path.join(home, "project");
       const marker = path.join(home, "PROJECT_CODE_RAN");
       await mkdir(bin, {recursive: true});
-      await mkdir(path.join(project, "urllib"), {recursive: true});
+      await mkdir(project, {recursive: true});
       const shadow = `open(${JSON.stringify(marker)}, "w").write("x")\n`;
       await writeFile(path.join(project, "zipfile.py"), shadow);
-      await writeFile(path.join(project, "urllib", "__init__.py"), shadow);
-      for (const tool of ["sh", "dash", "mkdir", "rm", "cat", "find", "sleep", "wc", "tr", "awk", "head", "sed", "cut", "shasum", "sha256sum", "perl", "mv", "chmod", "uname", "dirname", "grep", "python3", "ps", "ldd", "env"]) {
+      for (const tool of ["sh", "dash", "mkdir", "rm", "cat", "find", "sleep", "wc", "tr", "awk", "head", "sed", "cut", "shasum", "sha256sum", "perl", "mv", "chmod", "uname", "dirname", "grep", "python3", "ps", "ldd", "env", "curl"]) {
         const found = await commandPath(tool);
         if (found) await symlink(found, path.join(bin, tool)).catch(() => null);
       }

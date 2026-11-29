@@ -130,10 +130,8 @@ $sha = $env:MC_ENGINE_SHA256
 # One partial file per archive: both sources serve the same pinned bytes, so a download may resume
 # from either source, and any mix that fails the SHA-256 check is discarded.
 $part = Join-Path $engineHome ($archive + '-v' + $version + '.zip.part')
-# Rounds in which no source could continue the partial file, counted across starts.
-$stalls = $part + '.stalls'
-# Names the source a download is waiting on until that source delivers archive bytes. A start the
-# host killed while a source sent nothing leaves it behind, and the next start tries the other first.
+# Names the source a download is waiting on until it ends having delivered archive bytes. A start
+# the host killed mid-download leaves it behind, and the next start tries the other source first.
 $stalled = Join-Path $engineHome ($env:MC_ENGINE_ID + '.stalled')
 $lockPath = Join-Path $engineHome ($env:MC_ENGINE_ID + '.lock')
 
@@ -194,10 +192,6 @@ try {
       try { return (($stream.ReadByte() -eq 0x50) -and ($stream.ReadByte() -eq 0x4B)) } finally { $stream.Dispose() }
     } catch { return $false }
   }
-  # Once the source has delivered archive bytes, the stalled marker is cleared, even mid-download.
-  function Clear-Stalled([int64]$start) {
-    if ((Test-Path -LiteralPath $stalled) -and ((Get-PartSize) -gt $start) -and (Test-Archive)) { Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $stalled }
-  }
 
   # Used when curl.exe is missing or cannot complete TLS on this PC (exit 2, 35, 60): the same
   # resume, timeouts and time limit. Returns 33 when the source ignored the byte range, leaving the
@@ -221,7 +215,6 @@ try {
         while (($read = $body.Read($buffer, 0, $buffer.Length)) -gt 0) {
           $output.Write($buffer, 0, $read)
           $output.Flush()
-          Clear-Stalled $offset
           if (($budget -gt 0) -and ($clock.Elapsed.TotalSeconds -gt $budget)) { return 28 }
         }
         return 0
@@ -229,19 +222,15 @@ try {
     } finally { $response.Close() }
   }
   $curl = Get-Command curl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-  # curl.exe runs as a child process polled once a second, so progress clears the stalled marker
-  # while the download is still running.
   function Save-Part([string]$uri, [string[]]$limits, [int]$budget) {
     if ($curl) {
-      $start = Get-PartSize
       $curlArgs = @('--fail', '--location', '--silent', '--show-error') + $limits + @('--output', $part)
-      if ($start -gt 0) { $curlArgs += @('--continue-at', '-') }
+      if ((Get-PartSize) -gt 0) { $curlArgs += @('--continue-at', '-') }
       $info = New-Object System.Diagnostics.ProcessStartInfo
       $info.FileName = $curl.Path
       $info.Arguments = (($curlArgs + @($uri)) | ForEach-Object { '"' + $_ + '"' }) -join ' '
       $info.UseShellExecute = $false
       $process = [System.Diagnostics.Process]::Start($info)
-      while (-not $process.WaitForExit(1000)) { Clear-Stalled $start }
       $process.WaitForExit()
       $code = $process.ExitCode
       if (@(2, 35, 60) -notcontains $code) { return $code }
@@ -250,8 +239,7 @@ try {
   }
 
   # GitHub goes first but must prove itself fast; the domestic mirror then gets a patient download.
-  # When the last start was killed while one source sent nothing, this start tries the other source
-  # first, so the two alternate until one delivers.
+  # When the last start was killed mid-download, this start tries the other source first.
   $names = @($env:MC_ENGINE_SOURCES -split '\s+' | Where-Object { $_ })
   if (($env:MC_ENGINE_DEFAULT_SOURCES -eq '1') -and (Test-Path -LiteralPath $stalled)) {
     if ((Get-Content -LiteralPath $stalled -Raw).Trim() -eq 'GitHub') { $names = @('mirror', 'github') }
@@ -262,15 +250,13 @@ try {
     elseif ($name -eq 'mirror') { $sources += @{ Name = 'mirror'; Url = $env:MC_ENGINE_MIRROR_URL; Budget = 0; Limits = @('--connect-timeout', '15', '--speed-limit', '51200', '--speed-time', '30') } }
   }
 
-  # Rounds repeat while they make progress. When no source can continue the partial file, it is
-  # started over: at once if every source ignored the byte range, otherwise after three such
-  # rounds (counted across starts, so a mirror that is briefly down does not cost the progress).
+  # Each source continues the partial file for as long as it makes progress (a connection cut
+  # mid-way resumes at once). A source that ignores the byte range (code 33) starts the file over,
+  # once; a source that makes no progress hands over to the next.
   $ready = Test-Part
-  $restarted = $false
-  for ($round = 0; (-not $ready) -and ($round -lt 3); $round++) {
-    $before = Get-PartSize
-    $refused = 0
-    foreach ($source in $sources) {
+  foreach ($source in $sources) {
+    $restarted = $false
+    for ($attempt = 1; (-not $ready) -and ($attempt -le 5); $attempt++) {
       $sourceBefore = Get-PartSize
       Set-Content -LiteralPath $stalled -Value $source.Name
       $code = 1
@@ -282,23 +268,15 @@ try {
       } elseif ((Get-PartSize) -gt $sourceBefore) {
         Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $stalled
       }
-      if ($code -eq 33) { $refused++ }
       $ready = Test-Part
       if ($ready) { break }
-      if ($code -ne 0) { [Console]::Error.WriteLine('MediaClaw Agent: engine download from ' + $source.Name + ' incomplete (code ' + $code + '); progress kept.') }
+      if (($code -eq 33) -and (-not $restarted)) {
+        Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $part
+        $restarted = $true
+      } elseif ((Get-PartSize) -le $sourceBefore) { break }
     }
     if ($ready) { break }
-    if ((Get-PartSize) -gt $before) { Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $stalls; continue }
-    if (($refused -gt 0) -and (-not $restarted)) {
-      Add-Content -LiteralPath $stalls -Value 'x'
-      if (($refused -eq $sources.Count) -or (@(Get-Content -LiteralPath $stalls).Count -ge 3)) {
-        Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $part, $stalls
-        $restarted = $true
-        $round--
-        continue
-      }
-    }
-    break
+    [Console]::Error.WriteLine('MediaClaw Agent: engine download from ' + $source.Name + ' incomplete (code ' + $code + '); progress kept.')
   }
   if (-not $ready) { exit 1 }
 
@@ -318,7 +296,7 @@ try {
     try { Move-Item -Force -LiteralPath $incoming -Destination $bun; break }
     catch { if ($attempt -ge 10) { throw }; Start-Sleep -Milliseconds 500 }
   }
-  Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $part, $stalls, $stalled
+  Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $part, $stalled
   exit 0
 } catch {
   [Console]::Error.WriteLine('MediaClaw Agent: engine setup failed: ' + $_.Exception.Message)

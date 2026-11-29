@@ -82,10 +82,8 @@ BUN="$ENGINE_HOME/$ENGINE_ID/bun"
 # One partial file per archive: both sources serve the same pinned bytes, so a download may
 # resume from either source, and any mix that fails the SHA-256 check is discarded.
 PART="$ENGINE_HOME/$ARCHIVE-v$BUN_VERSION.zip.part"
-# Rounds in which no source could continue the partial file, counted across starts.
-STALLS="$PART.stalls"
-# Names the source a download is waiting on until that source delivers archive bytes. A start the
-# host killed while a source sent nothing leaves it behind, and the next start tries the other first.
+# Names the source a download is waiting on until it ends having delivered archive bytes. A start
+# the host killed mid-download leaves it behind, and the next start tries the other source first.
 STALLED="$ENGINE_HOME/$ENGINE_ID.stalled"
 LOCK="$ENGINE_HOME/$ENGINE_ID.lock"
 STAGE="$ENGINE_HOME/$ENGINE_ID.stage.$$"
@@ -122,7 +120,7 @@ owner_alive() {
   fi
   [ -n "$command_name" ] || return 0
   case "$command_name" in
-    *sh|*curl|*wget|*python*|*timeout|*launch-agent*) return 0 ;;
+    *sh|*curl|*wget|*timeout|*launch-agent*) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -237,28 +235,6 @@ part_complete() {
   return 1
 }
 
-PY_FETCH='
-import os
-import sys
-import time
-import urllib.request
-
-url, path, budget, idle = sys.argv[1], sys.argv[2], float(sys.argv[3]), float(sys.argv[4])
-deadline = time.monotonic() + budget if budget > 0 else None
-offset = os.path.getsize(path) if os.path.exists(path) else 0
-request = urllib.request.Request(url, headers={"Range": "bytes=%d-" % offset} if offset else {})
-with urllib.request.urlopen(request, timeout=idle) as response:
-    if offset and response.status != 206:
-        sys.exit(33)  # the range was ignored: leave the partial file for a source that resumes
-    # read1 returns what has arrived, so a slow link still writes progress before the host gives up.
-    read = getattr(response, "read1", response.read)
-    with open(path, "ab" if offset else "wb") as output:
-        for chunk in iter(lambda: read(64 * 1024), b""):
-            output.write(chunk)
-            if deadline and time.monotonic() > deadline:
-                sys.exit(28)
-'
-
 # The partial file must be the start of a ZIP archive; anything else (an error page a proxy served
 # with status 200) is discarded instead of being continued by another source.
 part_is_archive() {
@@ -267,19 +243,11 @@ part_is_archive() {
 }
 
 # Runs one download in the background and records its pid in the lock, so a launcher killed
-# outright still marks the lock as busy until that download stops writing. Once the source has
-# delivered archive bytes, the stalled marker is cleared while the download is still running.
+# outright still marks the lock as busy until that download stops writing.
 run_tracked() {
-  tracked_start="$(part_size)"
   "$@" &
   CHILD_PID=$!
   echo "$$ $CHILD_PID" > "$LOCK/pid"
-  while kill -0 "$CHILD_PID" 2>/dev/null; do
-    sleep 1
-    if [ -f "$STALLED" ] && [ "$(part_size)" -gt "$tracked_start" ] && part_is_archive; then
-      rm -f "$STALLED"
-    fi
-  done
   tracked_status=0
   wait "$CHILD_PID" || tracked_status=$?
   CHILD_PID=""
@@ -289,8 +257,6 @@ run_tracked() {
 
 # fetch URL BUDGET CONNECT_TIMEOUT LOW_SPEED LOW_SPEED_TIME
 # BUDGET is a wall-clock limit in seconds (empty for none). Progress stays in $PART either way.
-# Exit 33 means the source ignored the byte range; the partial file is then left alone so another
-# source can continue it.
 fetch() {
   url="$1"
   budget="$2"
@@ -305,8 +271,6 @@ fetch() {
       --connect-timeout "$connect" --speed-limit "$low_speed" --speed-time "$low_time" \
       ${budget:+--max-time "$budget"} ${resume:+--continue-at "$resume"} \
       --output "$PART" "$url"
-  elif command -v python3 >/dev/null 2>&1; then
-    run_tracked python3 -I -c "$PY_FETCH" "$url" "$PART" "${budget:-0}" "$low_time"
   elif command -v wget >/dev/null 2>&1; then
     # Short options only: BusyBox wget accepts -c, -T and -O in every build, but not always the long forms.
     if [ -n "$budget" ] && command -v timeout >/dev/null 2>&1; then
@@ -315,15 +279,14 @@ fetch() {
       run_tracked wget -q -c -T "$low_time" -O "$PART" "$url"
     fi
   else
-    echo "MediaClaw Agent 无法下载运行引擎：系统缺少 curl、python3 或 wget。" >&2
+    echo "MediaClaw Agent 无法下载运行引擎：系统缺少 curl 或 wget。" >&2
     return 1
   fi
 }
 
 # GitHub goes first but must prove itself fast; the domestic mirror then gets a patient download,
 # so a slow but working mirror still finishes. A host can give up within seconds: when the last
-# start was killed while one source sent nothing, the next start tries the other source first, so
-# the two alternate until one delivers.
+# start was killed mid-download, the next start tries the other source first.
 order_sources() {
   [ "$DEFAULT_SOURCES" = 1 ] && [ -f "$STALLED" ] || return 0
   if [ "$(cat "$STALLED" 2>/dev/null || true)" = "github" ]; then
@@ -331,30 +294,23 @@ order_sources() {
   fi
 }
 
-# Rounds repeat while they make progress. When no source can continue the partial file, it is
-# started over: at once if every source ignored the byte range, otherwise after three such rounds
-# (counted across starts, so a mirror that is briefly down does not cost the progress).
+# Each source continues the partial file for as long as it makes progress (a connection cut
+# mid-way resumes at once). A source that ignores the byte range (curl exit 33) starts the file
+# over, once; a source that makes no progress hands over to the next.
 download_engine() {
   order_sources
-  round=1
-  restarted=0
-  while [ "$round" -le 3 ]; do
-    before="$(part_size)"
-    refused=0
-    tried=0
-    for source in $ENGINE_SOURCES; do
+  for source in $ENGINE_SOURCES; do
+    case "$source" in
+      github) label="GitHub" ;;
+      mirror) label="国内下载源" ;;
+      *) echo "MediaClaw Agent 忽略未知的下载源：$source" >&2; continue ;;
+    esac
+    restarted=0
+    for attempt in 1 2 3 4 5; do
       part_complete && return 0
-      fetched=0
-      case "$source" in
-        github) label="GitHub" ;;
-        mirror) label="国内下载源" ;;
-        *)
-          echo "MediaClaw Agent 忽略未知的下载源：$source" >&2
-          continue
-          ;;
-      esac
       source_before="$(part_size)"
       echo "$source" > "$STALLED" 2>/dev/null || true
+      fetched=0
       if [ "$source" = github ]; then
         fetch "$GITHUB_BASE_URL/$ARCHIVE.zip" 60 5 204800 8 || fetched=$?
       else
@@ -366,28 +322,18 @@ download_engine() {
       elif [ "$(part_size)" -gt "$source_before" ]; then
         rm -f "$STALLED"
       fi
-      tried=$((tried + 1))
-      [ "$fetched" -eq 33 ] && refused=$((refused + 1))
       part_complete && return 0
-      echo "MediaClaw Agent 从${label}下载运行引擎未完成（已下载 $(part_size)/$SIZE 字节，进度已保留）。" >&2
-    done
-    if [ "$(part_size)" -gt "$before" ]; then
-      rm -f "$STALLS"
-      round=$((round + 1))
-      continue
-    fi
-    if [ "$refused" -gt 0 ] && [ "$restarted" = 0 ]; then
-      echo x >> "$STALLS" 2>/dev/null || true
-      stalls="$(wc -l < "$STALLS" 2>/dev/null | tr -d ' ' || echo 0)"
-      if [ "$refused" -eq "$tried" ] || [ "${stalls:-0}" -ge 3 ]; then
-        rm -f "$PART" "$STALLS"
+      if [ "$fetched" -eq 33 ] && [ "$restarted" = 0 ]; then
+        rm -f "$PART"
         restarted=1
-        continue
+      elif [ "$(part_size)" -le "$source_before" ]; then
+        break
       fi
-    fi
-    break
+    done
+    part_complete && return 0
+    echo "MediaClaw Agent 从${label}下载运行引擎未完成（已下载 $(part_size)/$SIZE 字节，进度已保留）。" >&2
   done
-  part_complete
+  return 1
 }
 
 extract_engine() {
@@ -420,7 +366,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
   mkdir -p "$ENGINE_HOME/$ENGINE_ID" || return 1
   mv -f "$candidate" "$BUN.incoming.$$" || return 1
   mv -f "$BUN.incoming.$$" "$BUN" || return 1
-  rm -f "$PART" "$STALLS" "$STALLED"
+  rm -f "$PART" "$STALLED"
   return 0
 }
 
