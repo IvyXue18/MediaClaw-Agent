@@ -175,6 +175,8 @@ test("WorkBuddy uses its own CLI, configuration directory and official marketpla
     assert.match(prompt, /完全退出并重新打开宿主/);
     assert.match(prompt, /不承诺新会话会自动开始检查/);
     assert.doesNotMatch(prompt, /执行 \/plugin (?:install|update|marketplace)/);
+    // A directory marketplace installs without a cache record, so WorkBuddy's daemon never loads it.
+    assert.match(prompt, /不要用目录注册[\s\S]*~\/\.mediaclaw\/packages\/MediaClaw-Agent\.zip[\s\S]*zip 文件的绝对路径注册/);
   });
 });
 

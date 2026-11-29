@@ -1,8 +1,11 @@
 {
   "mcpServers": {
     "mediaclaw": {
-      "command": "./scripts/launch-agent.cmd",
-      "cwd": "."
+      "command": "${CODEBUDDY_PLUGIN_ROOT}/scripts/launch-agent.cmd",
+      "env": {
+        "MEDIACLAW_AGENT_HOST": "workbuddy",
+        "MEDIACLAW_AGENT_DEVICE_NAME": "MediaClaw Agent (WorkBuddy)"
+      }
     }
   }
 }

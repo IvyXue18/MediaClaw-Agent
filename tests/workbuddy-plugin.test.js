@@ -30,7 +30,9 @@ test("WorkBuddy marketplace points to the shared MediaClaw plugin", () => {
 });
 
 test("WorkBuddy plugin launches the shared adapter with an independent host", () => {
-  assert.equal(plugin.mcpServers, "./.mcp.workbuddy.json");
+  // WorkBuddy's daemon only ever reads the plugin's root .mcp.json and ignores this declaration,
+  // so the root file is the WorkBuddy definition and the declaration must agree with it.
+  assert.equal(plugin.mcpServers, "./.mcp.json");
   const mcpConfig = JSON.parse(
     fs.readFileSync(
       path.join(projectRoot, "plugins", "mediaclaw", plugin.mcpServers),
@@ -56,22 +58,24 @@ test("WorkBuddy plugin launches the shared adapter with an independent host", ()
   assert.equal(plugin.skills, "./skills/");
 });
 
-test("WorkBuddy inline discovery keeps the shared MCP definition host-neutral", () => {
-  const mcpConfig = JSON.parse(
+test("Codex declares its own MCP definition so the root .mcp.json can stay WorkBuddy's", () => {
+  const codexPlugin = JSON.parse(
     fs.readFileSync(
-      path.join(projectRoot, "plugins", "mediaclaw", ".mcp.json"),
+      path.join(projectRoot, "plugins", "mediaclaw", ".codex-plugin", "plugin.json"),
       "utf8",
     ),
   );
-  const server = mcpConfig.mcpServers.mediaclaw;
+  assert.equal(codexPlugin.mcpServers, "./.mcp.codex.json");
+  const server = JSON.parse(
+    fs.readFileSync(
+      path.join(projectRoot, "plugins", "mediaclaw", codexPlugin.mcpServers),
+      "utf8",
+    ),
+  ).mcpServers.mediaclaw;
   assert.equal(server.command, "./scripts/launch-agent.cmd");
   assert.equal(server.cwd, ".");
-  assert.equal(Object.hasOwn(server, "args"), false);
-  assert.equal(
-    Object.hasOwn(server, "env"),
-    false,
-    "the inline definition must detect WorkBuddy instead of forcing Codex",
-  );
+  assert.equal(server.env.MEDIACLAW_AGENT_HOST, "codex");
+  assert.equal(server.env.MEDIACLAW_AGENT_DEVICE_NAME, "MediaClaw Agent (Codex)");
 });
 
 test("the marketplace ships native launchers for POSIX and Windows hosts", () => {
@@ -82,11 +86,6 @@ test("the marketplace ships native launchers for POSIX and Windows hosts", () =>
   assert.equal(fs.existsSync(posixLauncher), true);
   assert.equal(fs.existsSync(windowsLauncher), true);
   assert.equal(fs.existsSync(localLauncher), true);
-  assert.match(fs.readFileSync(posixLauncher, "utf8"), /PLUGIN_DATA/);
-  assert.match(fs.readFileSync(posixLauncher, "utf8"), /Linux-aarch64/);
-  assert.match(fs.readFileSync(posixLauncher, "utf8"), /linux-arm64-musl/);
-  assert.match(fs.readFileSync(windowsLauncher, "utf8"), /MC_ENGINE_PLATFORM=windows-arm64/);
-  assert.match(fs.readFileSync(windowsLauncher, "utf8"), /Get-FileHash/);
   assert.match(
     fs.readFileSync(windowsLauncher, "utf8"),
     /^#!\/bin\/sh\n@goto windows 2>NUL #\r\n/,

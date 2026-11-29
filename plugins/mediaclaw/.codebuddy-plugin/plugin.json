@@ -10,5 +10,5 @@
   "repository": "https://github.com/IvyXue18/MediaClaw-Agent",
   "license": "Apache-2.0",
   "skills": "./skills/",
-  "mcpServers": "./.mcp.workbuddy.json"
+  "mcpServers": "./.mcp.json"
 }

@@ -6,6 +6,8 @@
 - 下载更稳：先尝试 GitHub，连接慢或失败时自动改用国内下载源；下载被宿主中断时保留进度，下次启动从断点继续，不再每次从零开始；同时启动的多个宿主只下载一次。
 - 安装提示词会在重载宿主前先运行 `launch-agent --prepare` 把引擎下好，重新打开宿主即可直接连接；Grok Build、Grok Bot、DeepSeek Harness、Cursor 自动升级时也会提前准备引擎。
 - 启动器不再读取宿主工作目录（通常是你的项目）里的 `.env` 和 `bunfig.toml`。
+- 修复 WorkBuddy 装好后连不上：WorkBuddy 只读插件根目录的 `.mcp.json`，原来那份写的是给 Codex 用的相对路径，启动时找不到启动器。现在根目录这份就是 WorkBuddy 的配置（插件绝对路径，并写明 WorkBuddy 身份），Codex 改读自己的 `.mcp.codex.json`，同样写明 Codex 身份。
+- WorkBuddy 走国内副本时改用下载的 zip 注册插件市场：用目录注册能装上，但 WorkBuddy 不会加载。
 
 ## 0.4.2 — 2026-11-24
 

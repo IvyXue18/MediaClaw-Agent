@@ -23,5 +23,5 @@
     "composerIcon": "./assets/logo.png",
     "logo": "./assets/logo.png"
   },
-  "mcpServers": "./.mcp.json"
+  "mcpServers": "./.mcp.codex.json"
 }
