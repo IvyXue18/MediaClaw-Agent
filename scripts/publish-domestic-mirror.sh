@@ -31,8 +31,9 @@ put_object() {
   type="$3"
   cache="$4"
   echo "Uploading $key" >&2
+  # No stdin: callers upload inside `while read` loops, whose remaining lines wrangler must not eat.
   $WRANGLER r2 object put "$BUCKET/$key" --remote --file "$file" \
-    --content-type "$type" --cache-control "$cache" >/dev/null
+    --content-type "$type" --cache-control "$cache" >/dev/null </dev/null
 }
 
 public_sha256() {
@@ -66,12 +67,28 @@ publish_engine() {
     fi
     # Engine archives never change under a version, so the edge may keep them for a year.
     put_object "$prefix/$archive" "$work/$archive" application/zip "public, max-age=31536000, immutable"
-    published="$(public_sha256 "$prefix/$archive")"
-    if [ "$published" != "$sha256" ]; then
-      echo "MISMATCH $PUBLIC_ORIGIN/$prefix/$archive (got $published, expected $sha256)" >&2
+    # Read the object back from the bucket first (to a file: wrangler's --pipe mixes notices into stdout).
+    $WRANGLER r2 object get "$BUCKET/$prefix/$archive" --remote --file "$work/$archive.stored" >/dev/null 2>&1 </dev/null
+    stored="$(shasum -a 256 "$work/$archive.stored" | awk '{print $1}')"
+    if [ "$stored" != "$sha256" ]; then
+      echo "MISMATCH bucket $prefix/$archive (got $stored, expected $sha256)" >&2
       exit 1
     fi
+    # The edge may still serve a 404 cached before the upload (a request for the URL made earlier),
+    # so the public copy gets a few minutes to appear. Avoid requesting engine URLs before uploading.
+    attempt=1
+    while :; do
+      published="$(public_sha256 "$prefix/$archive" 2>/dev/null || true)"
+      [ "$published" = "$sha256" ] && break
+      if [ "$attempt" -ge 12 ]; then
+        echo "MISMATCH $PUBLIC_ORIGIN/$prefix/$archive (got $published, expected $sha256)" >&2
+        exit 1
+      fi
+      attempt=$((attempt + 1))
+      sleep 30
+    done
     echo "verified $PUBLIC_ORIGIN/$prefix/$archive"
+    rm -f "$work/$archive.stored"
     rm -f "$work/$archive"
   done || status=1
   exit "$status"
