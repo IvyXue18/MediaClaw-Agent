@@ -414,7 +414,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
   # A verified archive that cannot run here (wrong CPU features, a refused signature) must not be installed.
   reported="$("$candidate" --version 2>/dev/null || true)"
   if [ "$reported" != "$BUN_VERSION" ]; then
-    echo "MediaClaw Agent 运行引擎无法在这台电脑上启动（Bun $BUN_VERSION，$PLATFORM）。" >&2
+    echo "MediaClaw Agent 运行引擎无法在这台电脑上启动（Bun ${BUN_VERSION}，${PLATFORM}）。" >&2
     return 1
   fi
   mkdir -p "$ENGINE_HOME/$ENGINE_ID" || return 1
@@ -426,7 +426,9 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
 
 ensure_engine() {
   engine_ok && return 0
-  trap cleanup EXIT
+  # This trap fires only when the shell ends before ensure_engine returns (an error or a signal);
+  # bash reports such an exit as 0 after the trap, so it must fail explicitly.
+  trap 'cleanup; exit 1' EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
@@ -437,7 +439,7 @@ ensure_engine() {
       echo "MediaClaw Agent 已安装的运行引擎无法启动，重新下载。" >&2
       rm -rf "$ENGINE_HOME/$ENGINE_ID"
     fi
-    echo "MediaClaw Agent 正在准备运行引擎（Bun $BUN_VERSION，首次约 $((SIZE / 1048576)) MB，之后升级 Agent 无需再下载）……" >&2
+    echo "MediaClaw Agent 正在准备运行引擎（Bun ${BUN_VERSION}，首次约 $((SIZE / 1048576)) MB，之后升级 Agent 无需再下载）……" >&2
     if download_engine && extract_engine; then
       echo "MediaClaw Agent 运行引擎已下载并校验。" >&2
     else
@@ -455,7 +457,7 @@ ensure_engine() {
 
 if [ "${1:-}" = "--prepare" ]; then
   ensure_engine || exit 1
-  echo "MediaClaw Agent 运行引擎已就绪：Bun $BUN_VERSION（$BUN）" >&2
+  echo "MediaClaw Agent 运行引擎已就绪：Bun ${BUN_VERSION}（${BUN}）" >&2
   exit 0
 fi
 

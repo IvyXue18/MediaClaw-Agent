@@ -128,6 +128,17 @@ test("the Python fallbacks embedded in the launcher compile", (t) => {
   }
 });
 
+test("no shell variable runs straight into non-ASCII text", () => {
+  // In the C locale (CI, and GUI apps started without LANG) macOS's bash 3.2 reads the first byte
+  // of a following Chinese character as part of the name, and set -u then aborts the launcher.
+  const unbraced = posix.split("\n").filter((line) => /\$[A-Za-z_][A-Za-z0-9_]*[^\x00-\x7F]/.test(line));
+  assert.deepEqual(unbraced, []);
+});
+
+test("an error that ends the launcher mid-download is reported as a failure", () => {
+  assert.match(posix, /trap 'cleanup; exit 1' EXIT/);
+});
+
 test("the macOS/Linux launcher is valid POSIX sh", () => {
   execFileSync("sh", ["-n", path.join(scripts, "launch-agent")]);
 });
