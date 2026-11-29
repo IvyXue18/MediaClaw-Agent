@@ -330,7 +330,10 @@ try {
 
   await scenario("a damaged installed engine is downloaded again", async (home) => {
     assert.equal((await prepare(home)).code, 0);
-    await writeFile(enginePath(home), "damaged");
+    // Replace the file rather than writing into it: Linux refuses to open a binary for writing while
+    // a process that just ran it is still going away (ETXTBSY).
+    await rm(enginePath(home), {force: true});
+    await writeFile(enginePath(home), "damaged", {mode: 0o755});
     requests = [];
     const result = await prepare(home);
     assert.equal(result.code, 0, result.stderr);
