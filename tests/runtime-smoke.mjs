@@ -206,5 +206,17 @@ try {
 } finally {
   await stopChild(child);
   await waitForBrokerShutdown(port);
-  await rm(stateDirectory, {recursive: true, force: true});
+  // On Windows the Broker's engine executable stays locked for a moment after it stops answering.
+  for (let attempt = 1; attempt <= 40; attempt += 1) {
+    try {
+      await rm(stateDirectory, {recursive: true, force: true});
+      break;
+    } catch (error) {
+      if (process.platform !== "win32" || attempt === 40) {
+        if (process.platform === "win32" && error.code === "EPERM") break;
+        throw error;
+      }
+      await delay(250);
+    }
+  }
 }

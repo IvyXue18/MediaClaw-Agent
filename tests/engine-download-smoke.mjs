@@ -207,12 +207,15 @@ try {
   await scenario("a later start resumes the partial file a killed start left", async (home) => {
     behaviour.mirror = {mode: "slow"};
     const first = runLauncher(home, {sources: "mirror"});
-    const deadline = Date.now() + 15_000;
+    // Slow runners (Windows on ARM) need a while before the first bytes arrive.
+    const deadline = Date.now() + 90_000;
+    let size = 0;
     while (Date.now() < deadline) {
-      const size = await stat(partPath(home)).then((info) => info.size).catch(() => 0);
+      size = await stat(partPath(home)).then((info) => info.size).catch(() => 0);
       if (size > 1024 * 1024) break;
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
+    assert.ok(size > 1024 * 1024, "the download never started before the kill");
     // SIGKILL like a host that gives up on a slow start: no trap runs, the lock stays behind.
     if (process.platform === "win32") {
       await once(spawn("taskkill.exe", ["/pid", String(first.child.pid), "/t", "/f"], {stdio: "ignore"}), "exit");
@@ -265,8 +268,13 @@ try {
     behaviour.github = {mode: "ignoreRange"};
     const result = await prepare(home);
     assert.equal(result.code, 0, result.stderr);
-    const mirror = requests.filter((request) => request.source === "mirror").map((request) => request.range);
-    assert.deepEqual(mirror, [kept], `the mirror should continue the kept bytes: ${JSON.stringify(requests)}`);
+    assert.ok(existsSync(enginePath(home)));
+    // curl, Python and .NET leave the kept bytes for the mirror. BusyBox wget, the only downloader
+    // on Alpine, takes the whole file the source sent instead, which also ends in a verified engine.
+    if (await commandPath("curl") || process.platform === "win32") {
+      const mirror = requests.filter((request) => request.source === "mirror").map((request) => request.range);
+      assert.deepEqual(mirror, [kept], `the mirror should continue the kept bytes: ${JSON.stringify(requests)}`);
+    }
   });
 
   await scenario("an error page served with status 200 is never continued as the archive", async (home) => {

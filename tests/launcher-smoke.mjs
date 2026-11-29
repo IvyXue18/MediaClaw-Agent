@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {spawn} from "node:child_process";
 import {once} from "node:events";
-import {access, mkdtemp, readFile, rm} from "node:fs/promises";
+import {access, mkdtemp, readdir, readFile, rm} from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -81,7 +81,10 @@ try {
   const [prepareCode] = await once(prepare.child, "exit");
   const prepareSeconds = Math.round((Date.now() - started) / 1000);
   assert.equal(prepareCode, 0, `engine preparation failed: ${prepare.output.stderr}`);
-  await access(installedEngine);
+  await access(installedEngine).catch(async () => {
+    const listing = await readdir(engineHome, {recursive: true}).catch((error) => [String(error)]);
+    assert.fail(`engine missing at ${installedEngine}\nengine folder: ${JSON.stringify(listing)}\nlauncher: ${prepare.output.stderr}`);
+  });
   if (sources !== "github mirror") {
     // A single forced source must finish on its own; a partial or mismatched file is a broken source.
     assert.doesNotMatch(prepare.output.stderr, /未完成|incomplete|SHA-256/, `source ${sources} failed: ${prepare.output.stderr}`);
