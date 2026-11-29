@@ -124,7 +124,7 @@ const closedPort = await new Promise((resolve) => {
 const launcher = path.resolve("plugins/mediaclaw/scripts/launch-agent.cmd");
 // engineHome null leaves the cache to the launcher's own choice, sources null its default order;
 // env adds host variables and cwd stands in for the host's working directory.
-function runLauncher(engineHome, {sources = "github mirror", github = `${origin}/github`, mirror = `${origin}/mirror`, env = {}, cwd} = {}) {
+function runLauncher(engineHome, {sources = "github mirror", github = `${origin}/github`, mirror = `${origin}/mirror`, env = {}, cwd, detached = false} = {}) {
   const command = process.platform === "win32" ? process.env.ComSpec || "cmd.exe" : launcher;
   const args = process.platform === "win32" ? ["/d", "/s", "/c", launcher, "--prepare"] : ["--prepare"];
   const inherited = {...process.env};
@@ -142,6 +142,7 @@ function runLauncher(engineHome, {sources = "github mirror", github = `${origin}
     },
     stdio: ["ignore", "ignore", "pipe"],
     ...(cwd ? {cwd} : {}),
+    detached,
   });
   let stderr = "";
   child.stderr.setEncoding("utf8");
@@ -206,7 +207,8 @@ try {
 
   await scenario("a later start resumes the partial file a killed start left", async (home) => {
     behaviour.mirror = {mode: "slow"};
-    const first = runLauncher(home, {sources: "mirror"});
+    // Its own process group, so the kill below can take the download with it.
+    const first = runLauncher(home, {sources: "mirror", detached: process.platform !== "win32"});
     // Slow runners (Windows on ARM) need a while before the first bytes arrive.
     const deadline = Date.now() + 90_000;
     let size = 0;
@@ -216,22 +218,22 @@ try {
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     assert.ok(size > 1024 * 1024, "the download never started before the kill");
-    // SIGKILL like a host that gives up on a slow start: no trap runs, the lock stays behind.
+    // Kill the launcher and its download outright: no trap runs, the lock stays behind, and nothing
+    // finishes the file, so the next start has to continue it itself.
     if (process.platform === "win32") {
       await once(spawn("taskkill.exe", ["/pid", String(first.child.pid), "/t", "/f"], {stdio: "ignore"}), "exit");
     } else {
-      first.child.kill("SIGKILL");
+      process.kill(-first.child.pid, "SIGKILL");
     }
     await first.done;
     const kept = (await stat(partPath(home))).size;
     assert.ok(kept > 0, "partial file kept after the kill");
     behaviour.mirror = {mode: "ok"};
     requests = [];
-    // The killed launcher's download may still be writing; the next start waits for it and then
-    // continues from whatever the file holds, never from zero.
     const result = await prepare(home, {sources: "mirror"});
     assert.equal(result.code, 0, result.stderr);
     assert.ok(existsSync(enginePath(home)));
+    assert.ok(requests.length > 0, "the next start sent no request");
     assert.ok(requests.every((request) => request.range >= kept), `restarted from zero: ${JSON.stringify(requests)}, kept ${kept}`);
   });
 
@@ -259,6 +261,22 @@ try {
     const result = await prepare(home, {sources: "mirror"});
     assert.equal(result.code, 0, result.stderr);
     assert.ok(existsSync(enginePath(home)));
+  });
+
+  await scenario("a source that ignores ranges leaves the partial file for one that resumes", async (home) => {
+    await mkdir(home, {recursive: true});
+    const kept = Math.floor(archive.length / 2);
+    await writeFile(partPath(home), archive.subarray(0, kept));
+    behaviour.github = {mode: "ignoreRange"};
+    const result = await prepare(home);
+    assert.equal(result.code, 0, result.stderr);
+    assert.ok(existsSync(enginePath(home)));
+    // curl, Python and .NET leave the kept bytes for the mirror. BusyBox wget, the only downloader
+    // on Alpine, takes the whole file the source sent instead, which also ends in a verified engine.
+    if (await commandPath("curl") || process.platform === "win32") {
+      const mirror = requests.filter((request) => request.source === "mirror").map((request) => request.range);
+      assert.deepEqual(mirror, [kept], `the mirror should continue the kept bytes: ${JSON.stringify(requests)}`);
+    }
   });
 
   await scenario("an error page served with status 200 is never continued as the archive", async (home) => {
@@ -327,15 +345,16 @@ try {
 
   if (process.platform !== "win32" && await commandPath("python3")) {
     await scenario("Python never imports modules from the user's project", async (home) => {
-      // Leave Python as the only unzipper, in a project that shadows its modules.
+      // Leave Python as the only downloader and unzipper, in a project that shadows its modules.
       const bin = path.join(home, "bin");
       const project = path.join(home, "project");
       const marker = path.join(home, "PROJECT_CODE_RAN");
       await mkdir(bin, {recursive: true});
-      await mkdir(project, {recursive: true});
+      await mkdir(path.join(project, "urllib"), {recursive: true});
       const shadow = `open(${JSON.stringify(marker)}, "w").write("x")\n`;
       await writeFile(path.join(project, "zipfile.py"), shadow);
-      for (const tool of ["sh", "dash", "mkdir", "rm", "cat", "find", "sleep", "wc", "tr", "awk", "head", "sed", "cut", "shasum", "sha256sum", "perl", "mv", "chmod", "uname", "dirname", "grep", "python3", "ps", "ldd", "env", "curl"]) {
+      await writeFile(path.join(project, "urllib", "__init__.py"), shadow);
+      for (const tool of ["sh", "dash", "mkdir", "rm", "cat", "find", "sleep", "wc", "tr", "awk", "head", "sed", "cut", "shasum", "sha256sum", "perl", "mv", "chmod", "uname", "dirname", "grep", "python3", "ps", "ldd", "env"]) {
         const found = await commandPath(tool);
         if (found) await symlink(found, path.join(bin, tool)).catch(() => null);
       }

@@ -251,8 +251,9 @@ try {
   }
 
   # Each source continues the partial file for as long as it makes progress (a connection cut
-  # mid-way resumes at once). A source that ignores the byte range (code 33) starts the file over,
-  # once; a source that makes no progress hands over to the next.
+  # mid-way resumes at once). A source that ignores the byte range (code 33) leaves the partial file
+  # to the next source; only the last source starts it over, once. A source that makes no progress
+  # hands over to the next.
   $ready = Test-Part
   foreach ($source in $sources) {
     $restarted = $false
@@ -270,6 +271,7 @@ try {
       }
       $ready = Test-Part
       if ($ready) { break }
+      if (($code -eq 33) -and ($source.Name -ne $sources[-1].Name)) { break }
       if (($code -eq 33) -and (-not $restarted)) {
         Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $part
         $restarted = $true

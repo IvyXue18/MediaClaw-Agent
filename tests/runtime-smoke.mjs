@@ -7,7 +7,9 @@ import path from "node:path";
 import packageJson from "../package.json" with {type: "json"};
 
 // Runs this package on the pinned Bun engine through the platform launcher and checks MCP, the
-// shared Broker and the browser WebSocket transport end to end. MEDIACLAW_AGENT_ENGINE_HOME may
+// shared Broker and the browser WebSocket transport end to end. The adapter starts the way WorkBuddy
+// starts it: from the plugin's root .mcp.json, its plugin-root token expanded, in a working folder
+// outside the plugin, and with a Claude Code marker inherited from the environment. MEDIACLAW_AGENT_ENGINE_HOME may
 // point at an engine installed earlier (the launcher smoke leaves one); otherwise it is downloaded.
 const pluginRoot = path.resolve("plugins/mediaclaw");
 const engine = JSON.parse(await readFile(path.join(pluginRoot, "contracts/bun-engine.json"), "utf8"));
@@ -17,7 +19,10 @@ const isMusl = process.platform === "linux" && (
 const platformKey = `${process.platform === "win32" ? "windows" : process.platform}-${process.arch}${isMusl ? "-musl" : ""}`;
 const stateDirectory = await mkdtemp(path.join(os.tmpdir(), "mediaclaw-agent-smoke-"));
 const engineHome = process.env.MEDIACLAW_AGENT_ENGINE_HOME || path.join(stateDirectory, "engine");
-const launcher = path.join(pluginRoot, "scripts", "launch-agent.cmd");
+const server = JSON.parse(await readFile(path.join(pluginRoot, ".mcp.json"), "utf8")).mcpServers.mediaclaw;
+const launcher = path.normalize(server.command.replaceAll("${CODEBUDDY_PLUGIN_ROOT}", pluginRoot));
+const expectedHost = "workbuddy";
+assert.equal(server.env?.MEDIACLAW_AGENT_HOST, expectedHost);
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -90,11 +95,11 @@ async function waitForBrokerHandshake(port, timeoutMs = 5_000) {
         if (message?.type === "broker.hello") {
           hello = message;
           adapterDevice = message.devices?.find(
-            (device) => device.host === "codex",
+            (device) => device.host === expectedHost,
           ) || adapterDevice;
         } else if (
           message?.type === "device.hello" &&
-          message.device?.host === "codex"
+          message.device?.host === expectedHost
         ) {
           adapterDevice = message.device;
         }
@@ -144,6 +149,8 @@ const child = spawn(
     cwd: stateDirectory,
     env: {
       ...process.env,
+      CLAUDECODE: "1",
+      ...server.env,
       MEDIACLAW_AGENT_ENGINE_HOME: engineHome,
       // Short enough to prove the Broker exits on its own, long enough for slow runners (macOS on
       // Intel) to finish the checks below before it does.
@@ -151,7 +158,6 @@ const child = spawn(
       MEDIACLAW_AGENT_ADAPTER_SWEEP_MS: "200",
       MEDIACLAW_AGENT_ADAPTER_TTL_MS: "3000",
       MEDIACLAW_AGENT_DISABLE_UPDATE_CHECK: "1",
-      MEDIACLAW_AGENT_HOST: "codex",
       MEDIACLAW_AGENT_PORT: String(port),
       MEDIACLAW_AGENT_STATE_DIR: stateDirectory,
     },
@@ -203,7 +209,7 @@ try {
   const {hello, adapterDevice} = await waitForBrokerHandshake(port);
   assert.equal(hello.serverVersion, response.result.serverInfo.version);
   assert.equal(hello.protocolVersion, "3");
-  assert.equal(adapterDevice.host, "codex");
+  assert.equal(adapterDevice.host, expectedHost);
   console.log(`Runtime MCP and WebSocket smoke test passed on ${platformKey}.`);
 } finally {
   await stopChild(child);

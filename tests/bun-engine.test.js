@@ -76,7 +76,7 @@ test("the Windows download runs from a PowerShell script cmd.exe never parses", 
 test("launchers never let Python import modules from the user's working directory", () => {
   // Every place that runs Python (not the availability checks or messages that name it).
   const calls = posix.match(/python3 (?!>\/dev\/null|或)[^\n]*/g) || [];
-  assert.ok(calls.length > 0);
+  assert.equal(calls.length, 3);
   for (const call of calls) assert.match(call, /^python3 -I /, call);
 });
 
@@ -87,9 +87,11 @@ test("the Python fallbacks embedded in the launcher compile", (t) => {
     t.skip("python3 is not installed");
     return;
   }
+  const fetchSource = /^PY_FETCH='\n([\s\S]*?)\n'$/m.exec(posix)?.[1];
   const inline = [...posix.matchAll(/python3 -I -c '\n([\s\S]*?)\n' /g)].map((match) => match[1]);
+  assert.ok(fetchSource, "PY_FETCH");
   assert.equal(inline.length, 2, "sha256 and unzip fallbacks");
-  for (const source of inline) {
+  for (const source of [fetchSource, ...inline]) {
     execFileSync("python3", ["-I", "-c", "import sys; compile(sys.stdin.read(), 'launcher', 'exec')"], {input: source});
   }
 });

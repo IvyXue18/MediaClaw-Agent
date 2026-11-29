@@ -120,7 +120,7 @@ owner_alive() {
   fi
   [ -n "$command_name" ] || return 0
   case "$command_name" in
-    *sh|*curl|*wget|*timeout|*launch-agent*) return 0 ;;
+    *sh|*curl|*wget|*python*|*timeout|*launch-agent*) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -235,6 +235,28 @@ part_complete() {
   return 1
 }
 
+PY_FETCH='
+import os
+import sys
+import time
+import urllib.request
+
+url, path, budget, idle = sys.argv[1], sys.argv[2], float(sys.argv[3]), float(sys.argv[4])
+deadline = time.monotonic() + budget if budget > 0 else None
+offset = os.path.getsize(path) if os.path.exists(path) else 0
+request = urllib.request.Request(url, headers={"Range": "bytes=%d-" % offset} if offset else {})
+with urllib.request.urlopen(request, timeout=idle) as response:
+    if offset and response.status != 206:
+        sys.exit(33)  # the range was ignored: leave the partial file for a source that resumes
+    # read1 returns what has arrived, so a slow link still writes progress before the host gives up.
+    read = getattr(response, "read1", response.read)
+    with open(path, "ab" if offset else "wb") as output:
+        for chunk in iter(lambda: read(64 * 1024), b""):
+            output.write(chunk)
+            if deadline and time.monotonic() > deadline:
+                sys.exit(28)
+'
+
 # The partial file must be the start of a ZIP archive; anything else (an error page a proxy served
 # with status 200) is discarded instead of being continued by another source.
 part_is_archive() {
@@ -271,6 +293,8 @@ fetch() {
       --connect-timeout "$connect" --speed-limit "$low_speed" --speed-time "$low_time" \
       ${budget:+--max-time "$budget"} ${resume:+--continue-at "$resume"} \
       --output "$PART" "$url"
+  elif command -v python3 >/dev/null 2>&1; then
+    run_tracked python3 -I -c "$PY_FETCH" "$url" "$PART" "${budget:-0}" "$low_time"
   elif command -v wget >/dev/null 2>&1; then
     # Short options only: BusyBox wget accepts -c, -T and -O in every build, but not always the long forms.
     if [ -n "$budget" ] && command -v timeout >/dev/null 2>&1; then
@@ -279,7 +303,7 @@ fetch() {
       run_tracked wget -q -c -T "$low_time" -O "$PART" "$url"
     fi
   else
-    echo "MediaClaw Agent 无法下载运行引擎：系统缺少 curl 或 wget。" >&2
+    echo "MediaClaw Agent 无法下载运行引擎：系统缺少 curl、python3 或 wget。" >&2
     return 1
   fi
 }
@@ -295,10 +319,13 @@ order_sources() {
 }
 
 # Each source continues the partial file for as long as it makes progress (a connection cut
-# mid-way resumes at once). A source that ignores the byte range (curl exit 33) starts the file
-# over, once; a source that makes no progress hands over to the next.
+# mid-way resumes at once). A source that ignores the byte range (exit 33) leaves the partial file
+# to the next source; only the last source starts it over, once. A source that makes no progress
+# hands over to the next.
 download_engine() {
   order_sources
+  last_source=""
+  for source in $ENGINE_SOURCES; do last_source="$source"; done
   for source in $ENGINE_SOURCES; do
     case "$source" in
       github) label="GitHub" ;;
@@ -323,7 +350,9 @@ download_engine() {
         rm -f "$STALLED"
       fi
       part_complete && return 0
-      if [ "$fetched" -eq 33 ] && [ "$restarted" = 0 ]; then
+      if [ "$fetched" -eq 33 ] && [ "$source" != "$last_source" ]; then
+        break
+      elif [ "$fetched" -eq 33 ] && [ "$restarted" = 0 ]; then
         rm -f "$PART"
         restarted=1
       elif [ "$(part_size)" -le "$source_before" ]; then
