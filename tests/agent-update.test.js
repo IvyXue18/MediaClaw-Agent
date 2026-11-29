@@ -443,9 +443,30 @@ for (const hostKey of ["grok-build", "grok-bot", "deepseek-harness", "cursor"]) 
       ["git", "-C", packageRoot, "merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD"],
       ["git", "-C", packageRoot, "merge", "--ff-only", "FETCH_HEAD"],
       ["git", "-C", packageRoot, "show", "HEAD:plugins/mediaclaw/.codex-plugin/plugin.json"],
+      // The updated checkout's launcher fetches its pinned engine before the host restarts.
+      process.platform === "win32"
+        ? [`"${path.join(packageRoot, "plugins", "mediaclaw", "scripts", "launch-agent.cmd")}"`, "--prepare"]
+        : [path.join(packageRoot, "plugins", "mediaclaw", "scripts", "launch-agent"), "--prepare"],
     ]);
     assert.equal(result.agentUpdate.oldSessionFenced, true);
     assert.equal(result.agentUpdate.installedVersion, "0.3.1");
+  });
+
+  test(`${hostKey} still installs when the engine cannot be fetched ahead of the restart`, async () => {
+    const orchestrator = updateOrchestrator({
+      hostKey,
+      packageRoot: "/workspace/mediaclaw/MediaClaw-Agent",
+      commandRunner: async (command) => {
+        if (command.args.includes("--prepare")) throw new Error("offline");
+        return command.args.includes("show")
+          ? {code: 0, stdout: JSON.stringify({name: "mediaclaw", version: "0.3.1"})}
+          : {code: 0};
+      },
+    });
+    const offered = await orchestrator.status();
+    const result = await orchestrator.decide({decision: "approve", approvalId: offered.approvalId, originalGoal: "继续完成原任务"});
+    assert.equal(result.ok, true);
+    assert.equal(result.agentUpdate.status, "installed_restart_required");
   });
 
   test(`${hostKey} without a checkout falls back to the reinstall prompt`, async () => {

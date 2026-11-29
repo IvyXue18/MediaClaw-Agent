@@ -1,0 +1,2 @@
+# Passed to Bun with --config by the launchers so Bun never reads a bunfig.toml (which can preload
+# scripts) from the host's working directory, usually the user's project. Keep it empty.

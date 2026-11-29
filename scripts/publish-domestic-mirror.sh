@@ -1,8 +1,13 @@
 #!/bin/sh
 # Publish the domestic mirror on media.mediaclaw.app that launchers and install prompts use when GitHub is unreachable.
 #
+#   scripts/publish-domestic-mirror.sh engine
+#     Copies the official Bun engine archives pinned in plugins/mediaclaw/contracts/bun-engine.json
+#     to agent/engine/bun-v<version>/, byte for byte, after checking each against its pin. Run it
+#     whenever the pinned Bun version changes, before releasing launchers that use it.
 #   scripts/publish-domestic-mirror.sh runtime v0.4.1 [dir]
-#     Copies a published GitHub Release's runtime files to agent/runtime/<tag>/.
+#     Copies a published GitHub Release's runtime files to agent/runtime/<tag>/ (releases up to
+#     0.4.2 ship one compiled runtime per platform; later releases have none).
 #     [dir] may already hold the downloaded release files; otherwise gh downloads them.
 #   scripts/publish-domestic-mirror.sh package origin/main
 #     Archives the given commit (run it on the commit just pushed to main) to
@@ -13,7 +18,7 @@
 
 set -eu
 
-MODE="${1:?usage: publish-domestic-mirror.sh runtime <tag> [dir] | package <git-ref>}"
+MODE="${1:?usage: publish-domestic-mirror.sh engine | runtime <tag> [dir] | package <git-ref>}"
 REPOSITORY="IvyXue18/MediaClaw-Agent"
 BUCKET="${MEDIACLAW_MIRROR_BUCKET:?set MEDIACLAW_MIRROR_BUCKET to the R2 bucket behind media.mediaclaw.app}"
 PUBLIC_ORIGIN="https://media.mediaclaw.app"
@@ -32,6 +37,44 @@ put_object() {
 
 public_sha256() {
   curl --fail --location --silent --show-error "$PUBLIC_ORIGIN/$1" | shasum -a 256 | awk '{print $1}'
+}
+
+publish_engine() {
+  manifest="$REPO_ROOT/plugins/mediaclaw/contracts/bun-engine.json"
+  work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT HUP INT TERM
+  # One line per platform: archive size sha256, plus the GitHub base and mirror prefix up front.
+  node -e '
+    const m = require(process.argv[1]);
+    const prefix = new URL(m.mirrorBaseUrl).pathname.replace(/^\/+/, "");
+    console.log(m.githubBaseUrl + " " + prefix);
+    for (const p of Object.values(m.platforms)) console.log(p.archive + " " + p.size + " " + p.sha256);
+  ' "$manifest" > "$work/plan.txt"
+  read -r github_base prefix < "$work/plan.txt"
+  case "$prefix" in
+    agent/engine/bun-v[0-9]*) ;;
+    *) echo "Unexpected mirror prefix in bun-engine.json: $prefix" >&2; exit 1 ;;
+  esac
+  status=0
+  tail -n +2 "$work/plan.txt" | while read -r archive size sha256; do
+    curl --fail --location --silent --show-error "$github_base/$archive" --output "$work/$archive"
+    actual_size="$(wc -c < "$work/$archive" | tr -d ' ')"
+    actual_sha="$(shasum -a 256 "$work/$archive" | awk '{print $1}')"
+    if [ "$actual_size" != "$size" ] || [ "$actual_sha" != "$sha256" ]; then
+      echo "Official $archive does not match its pin ($actual_size bytes, $actual_sha)" >&2
+      exit 1
+    fi
+    # Engine archives never change under a version, so the edge may keep them for a year.
+    put_object "$prefix/$archive" "$work/$archive" application/zip "public, max-age=31536000, immutable"
+    published="$(public_sha256 "$prefix/$archive")"
+    if [ "$published" != "$sha256" ]; then
+      echo "MISMATCH $PUBLIC_ORIGIN/$prefix/$archive (got $published, expected $sha256)" >&2
+      exit 1
+    fi
+    echo "verified $PUBLIC_ORIGIN/$prefix/$archive"
+    rm -f "$work/$archive"
+  done || status=1
+  exit "$status"
 }
 
 publish_runtime() {
@@ -111,7 +154,8 @@ publish_package() {
 }
 
 case "$MODE" in
+  engine) shift; publish_engine ;;
   runtime) shift; publish_runtime "$@" ;;
   package) shift; publish_package "$@" ;;
-  *) echo "Unknown mode: $MODE (expected runtime or package)" >&2; exit 1 ;;
+  *) echo "Unknown mode: $MODE (expected engine, runtime or package)" >&2; exit 1 ;;
 esac

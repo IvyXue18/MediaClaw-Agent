@@ -1,8 +1,11 @@
 name: Launcher download smoke
 
-# Starts every platform launcher from an empty runtime folder so the download, checksum and
-# first start are exercised against the published mirror. Run it after the mirror for the
-# launcher's version is published; pushing to ci/launcher-download checks a candidate first.
+# Starts every platform launcher from an empty engine folder against each real source on its own,
+# and runs the fault scenarios (unreachable or stalled source, cut connection, corrupt bytes,
+# ignored ranges, proxy error pages, concurrent hosts, killed launcher) against a local server.
+# The mirror-only step runs last: it fails until `scripts/publish-domestic-mirror.sh engine` has
+# uploaded the pinned engine, without hiding the other results. Pushing to ci/launcher-download
+# checks a candidate first.
 on:
   workflow_dispatch:
   push:
@@ -13,6 +16,18 @@ permissions:
   contents: read
 
 jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Unit tests and contract checks
+        run: npm run check
+
   download:
     strategy:
       fail-fast: false
@@ -25,7 +40,7 @@ jobs:
           - windows-2025
           - windows-11-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -34,13 +49,22 @@ jobs:
           node-version: 22
 
       # The default Windows shell is PowerShell 7, which hands its module path down to the launcher.
-      - name: Download, verify and start the runtime through the platform launcher
-        run: node tests/launcher-smoke.mjs --download
+      - name: Engine from GitHub only
+        run: node tests/launcher-smoke.mjs --sources github
 
-      - name: Repeat from a plain cmd shell
+      - name: MCP, Broker and browser WebSocket transport on the engine
+        run: node tests/runtime-smoke.mjs
+
+      - name: Download fault scenarios
+        run: node tests/engine-download-smoke.mjs
+
+      - name: Repeat the GitHub download from a plain cmd shell
         if: runner.os == 'Windows'
         shell: cmd
-        run: node tests/launcher-smoke.mjs --download
+        run: node tests/launcher-smoke.mjs --sources github
+
+      - name: Engine from the domestic mirror only
+        run: node tests/launcher-smoke.mjs --sources mirror
 
   download-alpine:
     strategy:
@@ -50,12 +74,17 @@ jobs:
           - ubuntu-24.04
           - ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
-      # node:22-alpine has BusyBox wget and no curl, which is the launcher's second download path.
-      - name: Download, verify and start the musl runtime through the platform launcher
+      # node:22-alpine has BusyBox wget and unzip and no curl, the launcher's minimal download path.
+      - name: GitHub, runtime and fault scenarios through BusyBox wget
+        run: |
+          docker run --rm --volume "$GITHUB_WORKSPACE:/work" --workdir /work node:22-alpine sh -c \
+            "node tests/launcher-smoke.mjs --sources github && node tests/runtime-smoke.mjs && node tests/engine-download-smoke.mjs"
+
+      - name: Engine from the domestic mirror only
         run: |
           docker run --rm --volume "$GITHUB_WORKSPACE:/work" --workdir /work node:22-alpine \
-            node tests/launcher-smoke.mjs --download
+            node tests/launcher-smoke.mjs --sources mirror

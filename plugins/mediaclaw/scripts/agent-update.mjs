@@ -148,6 +148,16 @@ function canUpdateAutomatically(hostKey, packageRoot) {
   return agentHostUpdateSource(hostKey) !== "git_checkout" || Boolean(resolvePackageRoot(packageRoot));
 }
 
+// Runs the updated checkout's own launcher. Windows commands go through cmd.exe (shell: true),
+// which joins the command line itself, so a path with spaces must arrive quoted.
+function launcherPrepareCommand(packageRoot, platform = process.platform) {
+  const scripts = path.join(packageRoot, "plugins", "mediaclaw", "scripts");
+  if (platform === "win32") {
+    return {file: `"${path.join(scripts, "launch-agent.cmd")}"`, args: ["--prepare"]};
+  }
+  return {file: path.join(scripts, "launch-agent"), args: ["--prepare"]};
+}
+
 function updateCommandPlan(hostKey, packageRootValue, targetVersion) {
   if (agentHostUpdateSource(hostKey) === "git_checkout") {
     const packageRoot = resolvePackageRoot(packageRootValue);
@@ -178,6 +188,7 @@ function updateCommandPlan(hostKey, packageRootValue, targetVersion) {
         file: "git",
         args: ["-C", packageRoot, "show", `HEAD:${PACKAGE_MANIFEST_PATH}`],
       },
+      prepare: launcherPrepareCommand(packageRoot),
     };
   }
   if (hostKey === "workbuddy") {
@@ -830,6 +841,13 @@ export function createAgentUpdateOrchestrator({
               : "验版输出中没有找到 mediaclaw@mediaclaw-agent 的安装版本",
           },
         };
+      }
+      // When the new version pins a different Bun engine, fetch it now so the restart starts at once.
+      // Best effort: the launcher downloads (and resumes) it on the next start anyway.
+      if (plan.prepare) {
+        await Promise.resolve()
+          .then(() => commandRunner(plan.prepare))
+          .catch(() => null);
       }
       const continuation = {
         ...state.continuation,

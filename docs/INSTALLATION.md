@@ -36,13 +36,13 @@ Agent 配对请使用 Chrome / Edge 137 或以上版本，建议更新到最新�
 
 marketplace 安装由包内清单提供这些环境变量。直连配置只新增或更新 MediaClaw 自己的条目，不覆盖整个配置文件；如曾把 DeepSeek 配成 `workbuddy`，应改回 `deepseek-harness`，保留真正的 WorkBuddy 配置。各宿主会使用各自身份并分别请求配对。
 
-Agent 负责识别宿主、注册官方来源和安装接入包。接入包第一次启动时会自动识别 Windows、macOS 或 Linux 及当前芯片，先从官方国内下载源 `media.mediaclaw.app` 获取唯一匹配的原生运行时并校验，失败时再从 GitHub Release 获取；用户不需要安装 Node、Bash、WSL 或 Git Bash。首次安装发生在当前对话已经启动之后时，宿主可能要求重新打开应用或进入一个已加载插件的新对话；Agent 应说明原因并把下一步收敛为一个明确的界面动作，不要求用户输入安装命令。
+Agent 负责识别宿主、注册官方来源和安装接入包。接入包第一次启动时会自动识别 Windows、macOS 或 Linux 及当前芯片，下载唯一匹配的官方 Bun 运行引擎（约 20～40 MB）并按固定的 SHA-256 校验，再用它运行接入包里的 Agent；用户不需要安装 Node、Bash、WSL 或 Git Bash。引擎按版本保存在本机的共享缓存里（macOS/Linux 为 `~/.cache/mediaclaw-agent/engine`，Windows 为 `%LOCALAPPDATA%\MediaClaw\Agent\engine`），同一台电脑上的各个宿主共用一份，之后升级 Agent 不需要重新下载。安装提示词会让 Agent 在安装后先运行一次 `launch-agent --prepare`（Windows 为 `launch-agent.cmd --prepare`）把引擎下好，这样重新打开宿主时可以直接连接。首次安装发生在当前对话已经启动之后时，宿主可能要求重新打开应用或进入一个已加载插件的新对话；Agent 应说明原因并把下一步收敛为一个明确的界面动作，不要求用户输入安装命令。
 
-当前原生运行时覆盖 macOS x64/ARM64、Windows x64/ARM64，以及 Linux glibc/musl 的 x64/ARM64。浏览器或系统策略完全禁止本机程序、下载或 `127.0.0.1` 回环连接时，Agent 必须报告具体受限环节，不能把它误报为安装成功。
+当前运行引擎覆盖 macOS x64/ARM64、Windows x64/ARM64，以及 Linux glibc/musl 的 x64/ARM64。浏览器或系统策略完全禁止本机程序、下载或 `127.0.0.1` 回环连接时，Agent 必须报告具体受限环节，不能把它误报为安装成功。
 
 ### 打不开 GitHub 时
 
-不需要 VPN。运行时默认从国内下载源获取；如果 marketplace 注册、`git clone` 或 `git pull` 连接被重置或 2 分钟内没有完成，安装提示词会让 Agent 改用同版本的官方国内副本 `https://media.mediaclaw.app/agent/package/v0.4.2/MediaClaw-Agent.zip`：核对同名 `.sha256` 文件后解压，把压缩包里的 `MediaClaw-Agent` 文件夹保存为长期目录（本机为 `~/.mediaclaw/MediaClaw-Agent`，Windows 为 `%USERPROFILE%\.mediaclaw\MediaClaw-Agent`；macOS/Linux 需保留启动器的可执行权限），有插件市场的宿主用该目录的本地路径注册 `mediaclaw-agent` 市场，其他宿主直接指向该目录中的正式启动器。国内副本没有 git 记录，更新时由 Agent 重新下载新版本副本并整体替换，设备身份和数据保留不变。
+不需要 VPN。启动器先尝试 GitHub，连接慢或失败时自动改用国内下载源 `media.mediaclaw.app`；下载中断会保留进度，下次启动或再次运行 `--prepare` 时从断点继续。如果 marketplace 注册、`git clone` 或 `git pull` 连接被重置或 2 分钟内没有完成，安装提示词会让 Agent 改用同版本的官方国内副本 `https://media.mediaclaw.app/agent/package/v0.4.2/MediaClaw-Agent.zip`：核对同名 `.sha256` 文件后解压，把压缩包里的 `MediaClaw-Agent` 文件夹保存为长期目录（本机为 `~/.mediaclaw/MediaClaw-Agent`，Windows 为 `%USERPROFILE%\.mediaclaw\MediaClaw-Agent`；macOS/Linux 需保留启动器的可执行权限），有插件市场的宿主用该目录的本地路径注册 `mediaclaw-agent` 市场，其他宿主直接指向该目录中的正式启动器。国内副本没有 git 记录，更新时由 Agent 重新下载新版本副本并整体替换，设备身份和数据保留不变。
 
 ### WorkBuddy 提示没有安装能力时
 
@@ -92,7 +92,7 @@ Grok Bot 在自己的云电脑上工作，浏览器插件和 Agent 都安装在�
 
 1. 浏览器插件：先在云电脑浏览器打开 Chrome 应用商店安装 MediaClaw 浏览器插件，并确认版本为 `0.4.0`；商店不可用时从 `https://mediaclaw.app/download` 下载安装包，解压后在 `chrome://extensions` 开启开发者模式并加载已解压的扩展程序。
 2. 激活：用户在对话中提供激活码，Bot 在插件中填写并确认会员有效，不把激活码写入文件或日志。
-3. 连接器：按上方步骤把官方仓库保存到 `/workspace/mediaclaw/MediaClaw-Agent`，用 Grok Bot 的自定义 MCP 服务器能力新增 stdio 服务器 `mediaclaw`，启动命令为 `plugins/mediaclaw/scripts/launch-agent`，环境变量为 `MEDIACLAW_AGENT_HOST=grok-bot`、`MEDIACLAW_AGENT_DEVICE_NAME=MediaClaw Agent (Grok Bot 云电脑)`、`MEDIACLAW_AGENT_STATE_DIR=/workspace/mediaclaw/state`、`PLUGIN_DATA=/workspace/mediaclaw/plugin-data`，让设备身份与运行时在云电脑恢复后保留。之后在 Grok Bot 中说“升级 MediaClaw Agent”，Bot 从官方地址更新该目录并验版，新开对话即可激活。
+3. 连接器：按上方步骤把官方仓库保存到 `/workspace/mediaclaw/MediaClaw-Agent`，用 Grok Bot 的自定义 MCP 服务器能力新增 stdio 服务器 `mediaclaw`，启动命令为 `plugins/mediaclaw/scripts/launch-agent`，环境变量为 `MEDIACLAW_AGENT_HOST=grok-bot`、`MEDIACLAW_AGENT_DEVICE_NAME=MediaClaw Agent (Grok Bot 云电脑)`、`MEDIACLAW_AGENT_STATE_DIR=/workspace/mediaclaw/state`、`PLUGIN_DATA=/workspace/mediaclaw/plugin-data`、`MEDIACLAW_AGENT_ENGINE_HOME=/workspace/mediaclaw/engine`，让设备身份与运行引擎在云电脑恢复后保留。之后在 Grok Bot 中说“升级 MediaClaw Agent”，Bot 从官方地址更新该目录并验版，新开对话即可激活。
 4. 配对与登录：在插件“Agent 接管”中开启调用；出现待批准设备时，由 Bot 在云电脑浏览器中自行点击“批准配对”，只批准设备名为 `MediaClaw Agent (Grok Bot 云电脑)` 且是自己刚启动的连接器，名称不符或出现其他设备时停止并告知用户。用户只需接管画面扫码或输入账号登录平台。
 
 同一云电脑上的其他 Bot 共享浏览器登录状态；平台提示环境或网络风险时，可在 Grok 设置的 Computer 中让流量经由用户桌面。
@@ -119,7 +119,7 @@ Grok Bot 在自己的云电脑上工作，浏览器插件和 Agent 都安装在�
 
 连接失败时保留并编辑现有的 `mediaclaw`，不要创建第二个。优先按以下顺序定位：
 
-1. 运行时下载或校验失败：核对安装目录的版本、当前平台，以及国内下载源 `media.mediaclaw.app` 和 GitHub 是否可达；不要改成旧版运行时或源码启动器绕过。
+1. 运行引擎下载或校验失败：在命令行运行一次正式启动器加 `--prepare`，它会显示下载进度并从断点继续；同时核对当前平台，以及 GitHub 和国内下载源 `media.mediaclaw.app` 是否可达。不要改用旧版运行时或源码启动器绕过。
 2. 命令文件不存在：重新定位长期保存的 Agent 仓库，禁止使用下载临时目录。
 3. 权限不足：确认启动脚本可执行以及仓库目录可读取。
 4. `TRANSPORT_CLOSED`：只在豆包连接器管理页关闭后重新启用一次，不结束相关进程、不重复卸载。
@@ -132,7 +132,7 @@ Grok Bot 在自己的云电脑上工作，浏览器插件和 Agent 都安装在�
 
 安装完成后必须完全退出并重新打开当前宿主。运行中的旧对话不能热加载新 Skill/MCP，同一进程里再建对话也不能作为新版生效证据。重开后只有状态显示新版已经真实激活，才会自动继续原任务；已有设备批准默认复用。正式版更新只跟随正式 Release，不跟随 prerelease。
 
-从旧版升级时，marketplace 宿主以 marketplace 为唯一版本来源，连接器宿主以官方仓库目录为唯一版本来源。升级后的第一次启动会在宿主提供的持久插件数据目录中准备当前平台的新运行时，原设备身份与浏览器批准不会因运行时替换而清空。原先“显示已安装但始终未连接”的用户可以再次发送同一条安装提示词；Agent 应刷新 marketplace、修复缺失运行时并复查连接，不要求先卸载。
+从旧版升级时，marketplace 宿主以 marketplace 为唯一版本来源，连接器宿主以官方仓库目录为唯一版本来源。升级只替换接入包，运行引擎版本不变时不需要重新下载；运行引擎换版本时，第一次启动会自动下载新引擎。原设备身份与浏览器批准不会因此清空。原先“显示已安装但始终未连接”的用户可以再次发送同一条安装提示词；Agent 应刷新 marketplace、修复缺失的运行引擎并复查连接，不要求先卸载。
 
 豆包工作暂不支持这句话自动升级。需要更新时，从第二步的统一入口获取豆包工作的升级提示词：Agent 更新长期安装目录并重新完成握手预检，现有 `mediaclaw` 连接器的命令路径不变时无需重新填写，在连接器管理页关闭后重新启用一次即可。原连接器仍使用开发启动配置时，按上方配置表把命令改为正式 `launch-agent.cmd`，移除旧的 `MEDIACLAW_AGENT_CHANNEL`、`MEDIACLAW_AGENT_NODE`、`MEDIACLAW_AGENT_RUNTIME_VERSION`、`MEDIACLAW_AGENT_DISABLE_UPDATE_CHECK` 覆盖项。保留原设备身份、已批准配对和持久数据；已设置的 `MEDIACLAW_AGENT_STATE_DIR` 与 `PLUGIN_DATA` 继续沿用原值，不换到空目录。
 

@@ -40,10 +40,10 @@ test("Claude Code plugin launches the shared adapter as the claude host", () => 
   assert.equal(server.env.MEDIACLAW_AGENT_DEVICE_NAME, "MediaClaw Agent (Claude Code)");
 });
 
-test("launchers keep the runtime in Claude Code's persistent plugin data directory", () => {
+test("launchers fall back to Claude Code's persistent plugin data when the shared engine cache is not writable", () => {
   const scripts = path.join(projectRoot, "plugins", "mediaclaw", "scripts");
   const posix = fs.readFileSync(path.join(scripts, "launch-agent"), "utf8");
   const windows = fs.readFileSync(path.join(scripts, "launch-agent.cmd"), "utf8");
-  assert.match(posix, /CLAUDE_PLUGIN_DATA\/runtime\/\$RELEASE_VERSION/);
-  assert.match(windows, /CLAUDE_PLUGIN_DATA%\\runtime\\%RELEASE_VERSION%/);
+  assert.match(posix, /CLAUDE_PLUGIN_DATA:\+\$CLAUDE_PLUGIN_DATA\/engine/);
+  assert.match(windows, /CLAUDE_PLUGIN_DATA%\\engine/);
 });

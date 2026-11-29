@@ -1,25 +1,45 @@
 #!/bin/sh
+# MediaClaw Agent launcher for macOS and Linux (Windows uses launch-agent.cmd).
+#
+# The Agent code ships in this package; the launcher only supplies the official Bun engine that
+# runs it. The engine is downloaded once per Bun version into a cache every host on this computer
+# shares, so Agent upgrades download nothing. Archives are pinned by size and SHA-256 below;
+# plugins/mediaclaw/contracts/bun-engine.json is the canonical copy and tests keep them equal.
+#
+#   launch-agent             start the MCP server (what hosts run)
+#   launch-agent --prepare   only download and verify the engine, then exit
 
 set -eu
 
-RELEASE_VERSION="v0.4.2"
-REPOSITORY="IvyXue18/MediaClaw-Agent"
+BUN_VERSION="1.3.13"
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+GITHUB_BASE_URL="${MEDIACLAW_AGENT_ENGINE_GITHUB_URL:-https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION}"
+MIRROR_BASE_URL="${MEDIACLAW_AGENT_ENGINE_MIRROR_URL:-https://media.mediaclaw.app/agent/engine/bun-v$BUN_VERSION}"
+ENGINE_SOURCES="${MEDIACLAW_AGENT_ENGINE_SOURCES:-github mirror}"
+DEFAULT_SOURCES=0
+[ -n "${MEDIACLAW_AGENT_ENGINE_SOURCES:-}" ] || DEFAULT_SOURCES=1
+
+is_musl() {
+  [ -f /etc/alpine-release ] || (ldd --version 2>&1 || true) | grep -qi musl
+}
 
 case "$(uname -s)-$(uname -m)" in
-  Darwin-arm64) ASSET="mediaclaw-agent-darwin-arm64" ;;
-  Darwin-x86_64) ASSET="mediaclaw-agent-darwin-x64" ;;
+  Darwin-arm64)
+    PLATFORM="darwin-arm64"; ARCHIVE="bun-darwin-aarch64"; SIZE=23094987; SHA256="5467e3f65dba526b9fea98f0cce04efafc0c63e169733ec27b876a3ad32da190" ;;
+  Darwin-x86_64)
+    PLATFORM="darwin-x64"; ARCHIVE="bun-darwin-x64-baseline"; SIZE=25534684; SHA256="a98ba6a480f22fda9b343626b906a4e26aa53618bf85d2bc5928ecf2ba45f0ed" ;;
   Linux-x86_64)
-    if [ -f /etc/alpine-release ] || (ldd --version 2>&1 || true) | grep -qi musl; then
-      ASSET="mediaclaw-agent-linux-x64-musl"
+    if is_musl; then
+      PLATFORM="linux-x64-musl"; ARCHIVE="bun-linux-x64-musl-baseline"; SIZE=36973180; SHA256="88ca7c7ad235b498f549eea2f770f434e9f0f5e9ba95168a2d3a1f235184c394"
     else
-      ASSET="mediaclaw-agent-linux-x64"
+      PLATFORM="linux-x64"; ARCHIVE="bun-linux-x64-baseline"; SIZE=38801759; SHA256="9d8a24292a7068090205daac0a5a223f5f69736f5287e37bf88d3b4031edc750"
     fi
     ;;
   Linux-aarch64|Linux-arm64)
-    if [ -f /etc/alpine-release ] || (ldd --version 2>&1 || true) | grep -qi musl; then
-      ASSET="mediaclaw-agent-linux-arm64-musl"
+    if is_musl; then
+      PLATFORM="linux-arm64-musl"; ARCHIVE="bun-linux-aarch64-musl"; SIZE=36897343; SHA256="5385e978107ce4934298d8d6afe9bfbb898683f6cc23e6753a0da60bc60c5b81"
     else
-      ASSET="mediaclaw-agent-linux-arm64"
+      PLATFORM="linux-arm64"; ARCHIVE="bun-linux-aarch64"; SIZE=38781871; SHA256="70bae41b3908b0a120e1e58c5c8af30e74afae3b8d11b0d3fdd8e787ddfb4b22"
     fi
     ;;
   *)
@@ -28,49 +48,150 @@ case "$(uname -s)-$(uname -m)" in
     ;;
 esac
 
-if [ -n "${PLUGIN_DATA:-}" ]; then
-  RUNTIME_ROOT="$PLUGIN_DATA/runtime/$RELEASE_VERSION"
-elif [ -n "${CODEBUDDY_PLUGIN_DATA:-}" ]; then
-  RUNTIME_ROOT="$CODEBUDDY_PLUGIN_DATA/runtime/$RELEASE_VERSION"
-elif [ -n "${CLAUDE_PLUGIN_DATA:-}" ]; then
-  RUNTIME_ROOT="$CLAUDE_PLUGIN_DATA/runtime/$RELEASE_VERSION"
-else
-  RUNTIME_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/mediaclaw-agent/runtime/$RELEASE_VERSION"
+ENGINE_ID="bun-v$BUN_VERSION-$PLATFORM"
+ENTRY="$ARCHIVE/bun"
+
+# The shared per-user cache comes first; a host whose sandbox cannot write there keeps the engine
+# in its own plugin data folder instead. Grok Bot's cloud computer keeps only /workspace, where its
+# connector points PLUGIN_DATA, so its engine stays there across restores.
+ENGINE_HOME=""
+consider_home() {
+  [ -z "$ENGINE_HOME" ] && [ -n "$1" ] || return 0
+  if [ -x "$1/$ENGINE_ID/bun" ] || { mkdir -p "$1" 2>/dev/null && [ -w "$1" ]; }; then
+    ENGINE_HOME="$1"
+  fi
+}
+consider_home "${MEDIACLAW_AGENT_ENGINE_HOME:-}"
+if [ "${MEDIACLAW_AGENT_HOST:-}" = "grok-bot" ]; then
+  consider_home "${PLUGIN_DATA:+$PLUGIN_DATA/engine}"
+fi
+if [ -n "${XDG_CACHE_HOME:-}" ]; then
+  consider_home "$XDG_CACHE_HOME/mediaclaw-agent/engine"
+elif [ -n "${HOME:-}" ]; then
+  consider_home "$HOME/.cache/mediaclaw-agent/engine"
+fi
+consider_home "${PLUGIN_DATA:+$PLUGIN_DATA/engine}"
+consider_home "${CODEBUDDY_PLUGIN_DATA:+$CODEBUDDY_PLUGIN_DATA/engine}"
+consider_home "${CLAUDE_PLUGIN_DATA:+$CLAUDE_PLUGIN_DATA/engine}"
+if [ -z "$ENGINE_HOME" ]; then
+  echo "MediaClaw Agent 找不到可写入的目录来保存运行引擎，请检查用户目录权限，或设置 MEDIACLAW_AGENT_ENGINE_HOME。" >&2
+  exit 1
 fi
 
-BINARY="$RUNTIME_ROOT/$ASSET"
-CHECKSUMS="$RUNTIME_ROOT/checksums.txt"
-# The mirror serves the same release files for networks where GitHub downloads stall.
-MIRROR_BASE_URL="https://media.mediaclaw.app/agent/runtime/$RELEASE_VERSION"
-GITHUB_BASE_URL="https://github.com/$REPOSITORY/releases/download/$RELEASE_VERSION"
+BUN="$ENGINE_HOME/$ENGINE_ID/bun"
+# One partial file per archive: both sources serve the same pinned bytes, so a download may
+# resume from either source, and any mix that fails the SHA-256 check is discarded.
+PART="$ENGINE_HOME/$ARCHIVE-v$BUN_VERSION.zip.part"
+# Rounds in which no source could continue the partial file, counted across starts.
+STALLS="$PART.stalls"
+# Names the source a download is waiting on until that source delivers archive bytes. A start the
+# host killed while a source sent nothing leaves it behind, and the next start tries the other first.
+STALLED="$ENGINE_HOME/$ENGINE_ID.stalled"
+LOCK="$ENGINE_HOME/$ENGINE_ID.lock"
+STAGE="$ENGINE_HOME/$ENGINE_ID.stage.$$"
+LOCK_OWNED=0
+CHILD_PID=""
 
-# A source slower than 50 KB/s for 30 seconds is abandoned so the next one can be tried.
-download_file() {
-  source_url="$1"
-  destination="$2"
-  if command -v curl >/dev/null 2>&1; then
-    curl --fail --location --silent --show-error \
-      --connect-timeout 15 --speed-limit 51200 --speed-time 30 \
-      "$source_url" --output "$destination"
-  elif command -v wget >/dev/null 2>&1; then
-    # Short options only: BusyBox wget accepts -T and -t in every build, but not always the long forms.
-    wget -q -T 30 -t 2 "$source_url" -O "$destination"
-  elif command -v python3 >/dev/null 2>&1; then
-    python3 - "$source_url" "$destination" <<'PY'
-import sys
-import urllib.request
+engine_ok() {
+  [ -x "$BUN" ] && [ "$("$BUN" --version 2>/dev/null || true)" = "$BUN_VERSION" ]
+}
 
-with urllib.request.urlopen(sys.argv[1], timeout=30) as response:
-    with open(sys.argv[2], "wb") as output:
-        for chunk in iter(lambda: response.read(1024 * 1024), b""):
-            output.write(chunk)
-PY
-  else
-    echo "MediaClaw Agent 无法下载官方运行时：系统缺少 curl、wget 或 python3。" >&2
-    return 1
+cleanup() {
+  if [ -n "$CHILD_PID" ]; then
+    kill "$CHILD_PID" 2>/dev/null || true
+    CHILD_PID=""
+  fi
+  rm -rf "$STAGE"
+  if [ "$LOCK_OWNED" = 1 ]; then
+    rm -rf "$LOCK"
+    LOCK_OWNED=0
   fi
 }
 
+# A recorded pid counts as alive only while it still runs one of the launcher's own programs: a pid
+# the system has reused for something else, or a zombie that a container's init never reaps, does
+# not hold the lock.
+owner_alive() {
+  kill -0 "$1" 2>/dev/null || return 1
+  if [ -r "/proc/$1/stat" ]; then
+    [ "$(sed 's/^.*) //' "/proc/$1/stat" 2>/dev/null | cut -c1)" = Z ] && return 1
+    command_name="$(cat "/proc/$1/comm" 2>/dev/null || true)"
+  else
+    case "$(ps -o stat= -p "$1" 2>/dev/null || true)" in *Z*) return 1 ;; esac
+    command_name="$(ps -o comm= -p "$1" 2>/dev/null || true)"
+  fi
+  [ -n "$command_name" ] || return 0
+  case "$command_name" in
+    *sh|*curl|*wget|*python*|*timeout|*launch-agent*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Only one launcher at a time may remove a stale lock, and it re-reads the owners inside that
+# guard: a lock another launcher has just taken never matches the stale owners and is kept.
+remove_stale_lock() {
+  guard="$LOCK.takeover"
+  if ! mkdir "$guard" 2>/dev/null; then
+    # A guard left by a launcher killed inside this short step.
+    if [ -n "$(find "$guard" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then rmdir "$guard" 2>/dev/null || true; fi
+    return 1
+  fi
+  removed=1
+  if [ "$(cat "$LOCK/pid" 2>/dev/null || true)" = "$1" ]; then
+    rm -rf "$LOCK"
+    removed=0
+  fi
+  rmdir "$guard" 2>/dev/null || true
+  return "$removed"
+}
+
+# Hosts that start together share one download. The lock records the launcher and its download
+# process: a host that kills the launcher outright leaves the download running, and the next
+# launcher waits for it to finish writing before taking over.
+# Returns 0 with the lock held, 1 when another launcher finished the engine meanwhile, 2 when the
+# lock cannot be created at all (a full disk or a quota), which is not mistaken for a busy lock.
+acquire_lock() {
+  announced=0
+  ownerless=0
+  failed=0
+  while ! mkdir "$LOCK" 2>/dev/null; do
+    engine_ok && return 1
+    if [ ! -d "$LOCK" ]; then
+      failed=$((failed + 1))
+      if [ "$failed" -ge 3 ]; then
+        echo "MediaClaw Agent 无法在 $ENGINE_HOME 中创建文件（磁盘已满或没有权限），请清理磁盘空间后重试。" >&2
+        return 2
+      fi
+      sleep 1
+      continue
+    fi
+    owners="$(cat "$LOCK/pid" 2>/dev/null || true)"
+    if [ -z "$owners" ]; then
+      # Created but never claimed for half a minute: the launcher was killed between the two steps.
+      ownerless=$((ownerless + 1))
+      if [ "$ownerless" -gt 30 ] && remove_stale_lock ""; then continue; fi
+    else
+      ownerless=0
+      alive=0
+      for owner in $owners; do
+        if owner_alive "$owner"; then alive=1; fi
+      done
+      if [ "$alive" = 0 ] && remove_stale_lock "$owners"; then continue; fi
+    fi
+    if [ "$announced" = 0 ]; then
+      echo "MediaClaw Agent 另一个进程正在下载运行引擎，等待它完成……" >&2
+      announced=1
+    fi
+    sleep 1
+  done
+  LOCK_OWNED=1
+  echo "$$" > "$LOCK/pid" || return 2
+  # Extraction folders left by launchers killed mid-way; nobody else can be extracting now.
+  rm -rf "$ENGINE_HOME/$ENGINE_ID".stage.*
+  return 0
+}
+
+# -I keeps Python from importing modules out of the working directory, usually the user's project.
 sha256_file() {
   target="$1"
   if command -v shasum >/dev/null 2>&1; then
@@ -80,7 +201,7 @@ sha256_file() {
   elif command -v openssl >/dev/null 2>&1; then
     openssl dgst -sha256 "$target" | awk '{print $NF}'
   elif command -v python3 >/dev/null 2>&1; then
-    python3 - "$target" <<'PY'
+    python3 -I -c '
 import hashlib
 import sys
 
@@ -89,58 +210,265 @@ with open(sys.argv[1], "rb") as source:
     for chunk in iter(lambda: source.read(1024 * 1024), b""):
         digest.update(chunk)
 print(digest.hexdigest())
-PY
+' "$target"
   else
-    echo "MediaClaw Agent 无法校验官方运行时：系统缺少 SHA-256 工具。" >&2
+    echo "MediaClaw Agent 无法校验运行引擎：系统缺少 SHA-256 工具。" >&2
     return 1
   fi
 }
 
-mkdir -p "$RUNTIME_ROOT"
+part_size() {
+  if [ -f "$PART" ]; then wc -c < "$PART" | tr -d ' '; else echo 0; fi
+}
 
-if [ ! -x "$BINARY" ]; then
-  echo "MediaClaw Agent 正在准备当前电脑所需的官方组件……" >&2
-  BINARY_TEMP="$BINARY.tmp.$$"
-  CHECKSUMS_TEMP="$CHECKSUMS.tmp.$$"
-  trap 'rm -f "$BINARY_TEMP" "$CHECKSUMS_TEMP"' EXIT HUP INT TERM
-  # Each source is verified against its own release checksum list; a failed source leaves nothing behind.
-  fetch_runtime() {
-    base_url="$1"
-    label="$2"
-    rm -f "$BINARY_TEMP" "$CHECKSUMS_TEMP"
-    if ! download_file "$base_url/$ASSET" "$BINARY_TEMP" ||
-      ! download_file "$base_url/checksums.txt" "$CHECKSUMS_TEMP"; then
-      echo "MediaClaw Agent 无法从${label}完成下载。" >&2
-      return 1
-    fi
-    EXPECTED="$(awk -v name="$ASSET" '$2 == name || $2 == "*" name {print $1; exit}' "$CHECKSUMS_TEMP")"
-    if [ -z "$EXPECTED" ]; then
-      echo "MediaClaw Agent ${label}的发布清单缺少 $ASSET 的校验值。" >&2
-      return 1
-    fi
-    ACTUAL="$(sha256_file "$BINARY_TEMP")" || return 1
-    if [ "$ACTUAL" != "$EXPECTED" ]; then
-      echo "MediaClaw Agent ${label}的运行时校验失败，已丢弃。" >&2
-      return 1
-    fi
-  }
-  if ! fetch_runtime "$MIRROR_BASE_URL" "国内下载源" &&
-    ! fetch_runtime "$GITHUB_BASE_URL" " GitHub "; then
-    echo "MediaClaw Agent 官方组件下载或校验失败（国内下载源与 GitHub 均未成功），已拒绝启动。请检查网络后重试。" >&2
-    exit 1
+# Succeeds only when the partial file is the complete, verified archive.
+part_complete() {
+  size="$(part_size)"
+  if [ "$size" -gt "$SIZE" ]; then
+    rm -f "$PART"
+    return 1
   fi
-  mv "$CHECKSUMS_TEMP" "$CHECKSUMS"
-  mv "$BINARY_TEMP" "$BINARY"
-  chmod 0755 "$BINARY"
+  [ "$size" -eq "$SIZE" ] || return 1
+  if [ "$(sha256_file "$PART" || true)" = "$SHA256" ]; then
+    return 0
+  fi
+  echo "MediaClaw Agent 运行引擎校验失败，已丢弃并重新下载。" >&2
+  rm -f "$PART"
+  return 1
+}
+
+PY_FETCH='
+import os
+import sys
+import time
+import urllib.request
+
+url, path, budget, idle = sys.argv[1], sys.argv[2], float(sys.argv[3]), float(sys.argv[4])
+deadline = time.monotonic() + budget if budget > 0 else None
+offset = os.path.getsize(path) if os.path.exists(path) else 0
+request = urllib.request.Request(url, headers={"Range": "bytes=%d-" % offset} if offset else {})
+with urllib.request.urlopen(request, timeout=idle) as response:
+    if offset and response.status != 206:
+        sys.exit(33)  # the range was ignored: leave the partial file for a source that resumes
+    # read1 returns what has arrived, so a slow link still writes progress before the host gives up.
+    read = getattr(response, "read1", response.read)
+    with open(path, "ab" if offset else "wb") as output:
+        for chunk in iter(lambda: read(64 * 1024), b""):
+            output.write(chunk)
+            if deadline and time.monotonic() > deadline:
+                sys.exit(28)
+'
+
+# The partial file must be the start of a ZIP archive; anything else (an error page a proxy served
+# with status 200) is discarded instead of being continued by another source.
+part_is_archive() {
+  command -v head >/dev/null 2>&1 || return 0
+  [ "$(head -c 2 "$PART" 2>/dev/null || true)" = "PK" ]
+}
+
+# Runs one download in the background and records its pid in the lock, so a launcher killed
+# outright still marks the lock as busy until that download stops writing. Once the source has
+# delivered archive bytes, the stalled marker is cleared while the download is still running.
+run_tracked() {
+  tracked_start="$(part_size)"
+  "$@" &
+  CHILD_PID=$!
+  echo "$$ $CHILD_PID" > "$LOCK/pid"
+  while kill -0 "$CHILD_PID" 2>/dev/null; do
+    sleep 1
+    if [ -f "$STALLED" ] && [ "$(part_size)" -gt "$tracked_start" ] && part_is_archive; then
+      rm -f "$STALLED"
+    fi
+  done
+  tracked_status=0
+  wait "$CHILD_PID" || tracked_status=$?
+  CHILD_PID=""
+  echo "$$" > "$LOCK/pid"
+  return "$tracked_status"
+}
+
+# fetch URL BUDGET CONNECT_TIMEOUT LOW_SPEED LOW_SPEED_TIME
+# BUDGET is a wall-clock limit in seconds (empty for none). Progress stays in $PART either way.
+# Exit 33 means the source ignored the byte range; the partial file is then left alone so another
+# source can continue it.
+fetch() {
+  url="$1"
+  budget="$2"
+  connect="$3"
+  low_speed="$4"
+  low_time="$5"
+  if command -v curl >/dev/null 2>&1; then
+    if [ -t 2 ]; then show="--progress-bar"; else show="--silent"; fi
+    resume=""
+    if [ -s "$PART" ]; then resume="-"; fi
+    run_tracked curl --fail --location "$show" --show-error \
+      --connect-timeout "$connect" --speed-limit "$low_speed" --speed-time "$low_time" \
+      ${budget:+--max-time "$budget"} ${resume:+--continue-at "$resume"} \
+      --output "$PART" "$url"
+  elif command -v python3 >/dev/null 2>&1; then
+    run_tracked python3 -I -c "$PY_FETCH" "$url" "$PART" "${budget:-0}" "$low_time"
+  elif command -v wget >/dev/null 2>&1; then
+    # Short options only: BusyBox wget accepts -c, -T and -O in every build, but not always the long forms.
+    if [ -n "$budget" ] && command -v timeout >/dev/null 2>&1; then
+      run_tracked timeout "$budget" wget -q -c -T "$low_time" -O "$PART" "$url"
+    else
+      run_tracked wget -q -c -T "$low_time" -O "$PART" "$url"
+    fi
+  else
+    echo "MediaClaw Agent 无法下载运行引擎：系统缺少 curl、python3 或 wget。" >&2
+    return 1
+  fi
+}
+
+# GitHub goes first but must prove itself fast; the domestic mirror then gets a patient download,
+# so a slow but working mirror still finishes. A host can give up within seconds: when the last
+# start was killed while one source sent nothing, the next start tries the other source first, so
+# the two alternate until one delivers.
+order_sources() {
+  [ "$DEFAULT_SOURCES" = 1 ] && [ -f "$STALLED" ] || return 0
+  if [ "$(cat "$STALLED" 2>/dev/null || true)" = "github" ]; then
+    ENGINE_SOURCES="mirror github"
+  fi
+}
+
+# Rounds repeat while they make progress. When no source can continue the partial file, it is
+# started over: at once if every source ignored the byte range, otherwise after three such rounds
+# (counted across starts, so a mirror that is briefly down does not cost the progress).
+download_engine() {
+  order_sources
+  round=1
+  restarted=0
+  while [ "$round" -le 3 ]; do
+    before="$(part_size)"
+    refused=0
+    tried=0
+    for source in $ENGINE_SOURCES; do
+      part_complete && return 0
+      fetched=0
+      case "$source" in
+        github) label="GitHub" ;;
+        mirror) label="国内下载源" ;;
+        *)
+          echo "MediaClaw Agent 忽略未知的下载源：$source" >&2
+          continue
+          ;;
+      esac
+      source_before="$(part_size)"
+      echo "$source" > "$STALLED" 2>/dev/null || true
+      if [ "$source" = github ]; then
+        fetch "$GITHUB_BASE_URL/$ARCHIVE.zip" 60 5 204800 8 || fetched=$?
+      else
+        fetch "$MIRROR_BASE_URL/$ARCHIVE.zip" "" 15 51200 30 || fetched=$?
+      fi
+      if [ -s "$PART" ] && ! part_is_archive; then
+        echo "MediaClaw Agent ${label}返回的不是运行引擎压缩包（可能是网络代理的错误页），已丢弃。" >&2
+        rm -f "$PART"
+      elif [ "$(part_size)" -gt "$source_before" ]; then
+        rm -f "$STALLED"
+      fi
+      tried=$((tried + 1))
+      [ "$fetched" -eq 33 ] && refused=$((refused + 1))
+      part_complete && return 0
+      echo "MediaClaw Agent 从${label}下载运行引擎未完成（已下载 $(part_size)/$SIZE 字节，进度已保留）。" >&2
+    done
+    if [ "$(part_size)" -gt "$before" ]; then
+      rm -f "$STALLS"
+      round=$((round + 1))
+      continue
+    fi
+    if [ "$refused" -gt 0 ] && [ "$restarted" = 0 ]; then
+      echo x >> "$STALLS" 2>/dev/null || true
+      stalls="$(wc -l < "$STALLS" 2>/dev/null | tr -d ' ' || echo 0)"
+      if [ "$refused" -eq "$tried" ] || [ "${stalls:-0}" -ge 3 ]; then
+        rm -f "$PART" "$STALLS"
+        restarted=1
+        continue
+      fi
+    fi
+    break
+  done
+  part_complete
+}
+
+extract_engine() {
+  rm -rf "$STAGE"
+  mkdir -p "$STAGE"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -q -o "$PART" "$ENTRY" -d "$STAGE" || return 1
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -I -c '
+import sys
+import zipfile
+
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    archive.extract(sys.argv[2], sys.argv[3])
+' "$PART" "$ENTRY" "$STAGE" || return 1
+  elif command -v bsdtar >/dev/null 2>&1; then
+    bsdtar -xf "$PART" -C "$STAGE" "$ENTRY" || return 1
+  else
+    echo "MediaClaw Agent 无法解压运行引擎：系统缺少 unzip、python3 或 bsdtar。" >&2
+    return 1
+  fi
+  candidate="$STAGE/$ENTRY"
+  chmod 0755 "$candidate" || return 1
+  # A verified archive that cannot run here (wrong CPU features, a refused signature) must not be installed.
+  reported="$("$candidate" --version 2>/dev/null || true)"
+  if [ "$reported" != "$BUN_VERSION" ]; then
+    echo "MediaClaw Agent 运行引擎无法在这台电脑上启动（Bun $BUN_VERSION，$PLATFORM）。" >&2
+    return 1
+  fi
+  mkdir -p "$ENGINE_HOME/$ENGINE_ID" || return 1
+  mv -f "$candidate" "$BUN.incoming.$$" || return 1
+  mv -f "$BUN.incoming.$$" "$BUN" || return 1
+  rm -f "$PART" "$STALLS" "$STALLED"
+  return 0
+}
+
+ensure_engine() {
+  engine_ok && return 0
+  trap cleanup EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  result=0
+  if acquire_lock && ! engine_ok; then
+    # An installed engine that no longer runs (a truncated or damaged file) is replaced.
+    if [ -e "$BUN" ]; then
+      echo "MediaClaw Agent 已安装的运行引擎无法启动，重新下载。" >&2
+      rm -rf "$ENGINE_HOME/$ENGINE_ID"
+    fi
+    echo "MediaClaw Agent 正在准备运行引擎（Bun $BUN_VERSION，首次约 $((SIZE / 1048576)) MB，之后升级 Agent 无需再下载）……" >&2
+    if download_engine && extract_engine; then
+      echo "MediaClaw Agent 运行引擎已下载并校验。" >&2
+    else
+      result=1
+    fi
+  fi
+  cleanup
   trap - EXIT HUP INT TERM
-  echo "MediaClaw Agent 官方组件已校验，正在建立本机连接。" >&2
+  if [ "$result" -ne 0 ] || ! engine_ok; then
+    echo "MediaClaw Agent 运行引擎下载未完成，已保留进度；重新连接或再次运行会从断点继续。请检查网络后重试。" >&2
+    return 1
+  fi
+  return 0
+}
+
+if [ "${1:-}" = "--prepare" ]; then
+  ensure_engine || exit 1
+  echo "MediaClaw Agent 运行引擎已就绪：Bun $BUN_VERSION（$BUN）" >&2
+  exit 0
 fi
 
-export MEDIACLAW_AGENT_STANDALONE=1
+ensure_engine || exit 1
+
 # Git-checkout hosts update by pulling this checkout; marketplace caches are not checkouts.
-PACKAGE_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)"
+PACKAGE_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../../.." && pwd)"
 if [ -z "${MEDIACLAW_AGENT_PACKAGE_ROOT:-}" ] && [ -e "$PACKAGE_ROOT/.git" ]; then
   export MEDIACLAW_AGENT_PACKAGE_ROOT="$PACKAGE_ROOT"
 fi
+# Left over from launchers up to 0.4.2, which ran a compiled runtime that took --broker itself.
+unset MEDIACLAW_AGENT_STANDALONE
 
-exec "$BINARY" "$@"
+# Bun would otherwise read .env and bunfig.toml (which can preload scripts) from the host's working
+# directory, usually the user's project, and could install packages on the fly.
+exec "$BUN" --no-env-file --no-install --config="$SCRIPT_DIR/bunfig.toml" "$SCRIPT_DIR/runtime-entry.mjs" "$@"

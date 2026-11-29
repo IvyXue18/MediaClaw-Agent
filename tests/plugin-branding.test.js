@@ -11,7 +11,7 @@ function readJson(relativePath) {
   return JSON.parse(fs.readFileSync(path.join(pluginRoot, relativePath), "utf8"));
 }
 
-test("candidate package, contract, host manifests and runtime launchers share one version", () => {
+test("candidate package, contract and host manifests share one version", () => {
   const packageJson = JSON.parse(fs.readFileSync(path.join(projectRoot, "package.json"), "utf8"));
   const lock = JSON.parse(fs.readFileSync(path.join(projectRoot, "package-lock.json"), "utf8"));
   const marketplace = JSON.parse(fs.readFileSync(path.join(projectRoot, ".codebuddy-plugin/marketplace.json"), "utf8"));
@@ -23,10 +23,6 @@ test("candidate package, contract, host manifests and runtime launchers share on
     readJson("contracts/mcp-v1.json").serverVersion,
     marketplace.plugins[0].version,
   ]) assert.equal(actual, version);
-  for (const launcher of ["launch-agent", "launch-agent.cmd"]) {
-    const source = fs.readFileSync(path.join(pluginRoot, "scripts", launcher), "utf8");
-    assert.equal(source.match(/RELEASE_VERSION="?v([^"\r\n]+)/)?.[1], version, launcher);
-  }
 });
 
 test("MediaClaw host surfaces share the canonical MC logo", () => {

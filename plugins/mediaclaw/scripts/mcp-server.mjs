@@ -52,7 +52,18 @@ const COLLECTION_ELICITATION_TIMEOUT_MS = Math.min(
 );
 const instanceId = `adapter_${crypto.randomUUID()}`;
 const brokerPath = fileURLToPath(new URL("./broker-server.mjs", import.meta.url));
+const bunConfigPath = fileURLToPath(new URL("./bunfig.toml", import.meta.url));
 const standaloneRuntime = process.env.MEDIACLAW_AGENT_STANDALONE === "1";
+
+function brokerLaunchArgs() {
+  if (standaloneRuntime) return ["--broker"];
+  // The launchers run this package on the Bun engine. The Broker gets the same guards: no .env or
+  // bunfig.toml from the user's working directory and no on-the-fly package installs.
+  if (globalThis.Bun) {
+    return ["--no-env-file", "--no-install", `--config=${bunConfigPath}`, brokerPath];
+  }
+  return [brokerPath];
+}
 
 function detectHostKey() {
   return detectAgentHostKey(process.env);
@@ -153,7 +164,7 @@ async function ensureBroker() {
   if (await brokerHealth()) return;
   const child = spawn(
     process.execPath,
-    standaloneRuntime ? ["--broker"] : [brokerPath],
+    brokerLaunchArgs(),
     {
     detached: true,
     stdio: "ignore",

@@ -1,26 +1,23 @@
 import assert from "node:assert/strict";
 import {spawn, spawnSync} from "node:child_process";
 import {once} from "node:events";
-import {mkdtemp, rm} from "node:fs/promises";
+import {mkdtemp, readFile, rm} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import packageJson from "../package.json" with {type: "json"};
 
-const binary = path.resolve(process.argv[2] || "");
-assert.ok(process.argv[2], "standalone runtime path is required");
-
-// macOS 27 kills executables whose signature does not match their contents,
-// so a runtime that only launches on older macOS must not be released.
-if (process.platform === "darwin") {
-  const verify = spawnSync("codesign", ["--verify", "--strict", binary], {
-    encoding: "utf8",
-  });
-  assert.equal(
-    verify.status,
-    0,
-    `macOS runtime signature is invalid: ${verify.stderr.trim()}`,
-  );
-}
+// Runs this package on the pinned Bun engine through the platform launcher and checks MCP, the
+// shared Broker and the browser WebSocket transport end to end. MEDIACLAW_AGENT_ENGINE_HOME may
+// point at an engine installed earlier (the launcher smoke leaves one); otherwise it is downloaded.
+const pluginRoot = path.resolve("plugins/mediaclaw");
+const engine = JSON.parse(await readFile(path.join(pluginRoot, "contracts/bun-engine.json"), "utf8"));
+const isMusl = process.platform === "linux" && (
+  await readFile("/etc/alpine-release", "utf8").then(() => true).catch(() => false)
+);
+const platformKey = `${process.platform === "win32" ? "windows" : process.platform}-${process.arch}${isMusl ? "-musl" : ""}`;
+const stateDirectory = await mkdtemp(path.join(os.tmpdir(), "mediaclaw-agent-smoke-"));
+const engineHome = process.env.MEDIACLAW_AGENT_ENGINE_HOME || path.join(stateDirectory, "engine");
+const launcher = path.join(pluginRoot, "scripts", "launch-agent.cmd");
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -40,7 +37,7 @@ async function waitForBrokerHealth(port, timeoutMs = 15_000) {
     await delay(50);
   }
   throw new Error(
-    `standalone Broker health check timed out: ${lastError?.message || "no response"}`,
+    `Broker health check timed out: ${lastError?.message || "no response"}`,
   );
 }
 
@@ -54,7 +51,7 @@ async function waitForBrokerShutdown(port, timeoutMs = 3_000) {
     }
     await delay(50);
   }
-  throw new Error("standalone Broker did not exit after the Adapter stopped");
+  throw new Error("Broker did not exit after the Adapter stopped");
 }
 
 async function expectOversizedBridgeRequestRejected(port) {
@@ -83,7 +80,7 @@ async function waitForBrokerHandshake(port, timeoutMs = 5_000) {
       socket.close();
       reject(
         new Error(
-          `standalone Broker WebSocket handshake timed out: ${JSON.stringify({hello, adapterDevice})}`,
+          `Broker WebSocket handshake timed out: ${JSON.stringify({hello, adapterDevice})}`,
         ),
       );
     }, timeoutMs);
@@ -119,7 +116,7 @@ async function waitForBrokerHandshake(port, timeoutMs = 5_000) {
       clearTimeout(timer);
       reject(
         new Error(
-          `standalone Broker WebSocket failed: ${event.message || "connection error"}`,
+          `Broker WebSocket failed: ${event.message || "connection error"}`,
         ),
       );
     });
@@ -129,26 +126,36 @@ async function waitForBrokerHandshake(port, timeoutMs = 5_000) {
 async function stopChild(child) {
   if (child.exitCode !== null) return;
   const exited = once(child, "exit");
-  child.kill("SIGTERM");
+  // On Windows the launcher is cmd.exe with the engine as its child, so stop the whole tree.
+  if (process.platform === "win32" && child.pid) {
+    const treeKill = spawn("taskkill.exe", ["/pid", String(child.pid), "/t", "/f"], {stdio: "ignore"});
+    await once(treeKill, "exit").catch(() => null);
+  } else {
+    child.kill("SIGTERM");
+  }
   await Promise.race([exited, delay(2_000)]);
 }
 
-const stateDirectory = await mkdtemp(path.join(os.tmpdir(), "mediaclaw-agent-smoke-"));
 const port = 20_000 + Math.floor(Math.random() * 20_000);
-const child = spawn(binary, [], {
-  env: {
-    ...process.env,
-    MEDIACLAW_AGENT_BROKER_IDLE_MS: "500",
-    MEDIACLAW_AGENT_ADAPTER_SWEEP_MS: "100",
-    MEDIACLAW_AGENT_ADAPTER_TTL_MS: "500",
-    MEDIACLAW_AGENT_DISABLE_UPDATE_CHECK: "1",
-    MEDIACLAW_AGENT_HOST: "codex",
-    MEDIACLAW_AGENT_PORT: String(port),
-    MEDIACLAW_AGENT_STANDALONE: "1",
-    MEDIACLAW_AGENT_STATE_DIR: stateDirectory,
+const child = spawn(
+  process.platform === "win32" ? process.env.ComSpec || "cmd.exe" : launcher,
+  process.platform === "win32" ? ["/d", "/s", "/c", launcher] : [],
+  {
+    cwd: stateDirectory,
+    env: {
+      ...process.env,
+      MEDIACLAW_AGENT_ENGINE_HOME: engineHome,
+      MEDIACLAW_AGENT_BROKER_IDLE_MS: "500",
+      MEDIACLAW_AGENT_ADAPTER_SWEEP_MS: "100",
+      MEDIACLAW_AGENT_ADAPTER_TTL_MS: "500",
+      MEDIACLAW_AGENT_DISABLE_UPDATE_CHECK: "1",
+      MEDIACLAW_AGENT_HOST: "codex",
+      MEDIACLAW_AGENT_PORT: String(port),
+      MEDIACLAW_AGENT_STATE_DIR: stateDirectory,
+    },
+    stdio: ["pipe", "pipe", "pipe"],
   },
-  stdio: ["pipe", "pipe", "pipe"],
-});
+);
 
 let stdout = "";
 let stderr = "";
@@ -165,7 +172,8 @@ try {
     params: {protocolVersion: "2025-11-25"},
   })}\n`);
 
-  const deadline = Date.now() + 15_000;
+  // The first start may still be downloading the engine.
+  const deadline = Date.now() + 10 * 60_000;
   let response = null;
   while (Date.now() < deadline && !response) {
     response = stdout
@@ -178,7 +186,13 @@ try {
     if (!response) await new Promise((resolve) => setTimeout(resolve, 50));
   }
 
-  assert.ok(response, `standalone runtime did not initialize: ${stderr}`);
+  assert.ok(response, `runtime did not initialize: ${stderr}`);
+  // macOS 27 kills executables whose signature does not match their contents.
+  if (process.platform === "darwin") {
+    const engineBinary = path.join(engineHome, `bun-v${engine.version}-${platformKey}`, "bun");
+    const verify = spawnSync("codesign", ["--verify", "--strict", engineBinary], {encoding: "utf8"});
+    assert.equal(verify.status, 0, `macOS engine signature is invalid: ${verify.stderr.trim()}`);
+  }
   assert.equal(response.result?.serverInfo?.version, packageJson.version);
   assert.match(response.result?.serverInfo?.icons?.[0]?.src || "", /^data:image\/png;base64,/);
   const health = await waitForBrokerHealth(port);
@@ -188,7 +202,7 @@ try {
   assert.equal(hello.serverVersion, response.result.serverInfo.version);
   assert.equal(hello.protocolVersion, "3");
   assert.equal(adapterDevice.host, "codex");
-  console.log("Standalone runtime MCP and WebSocket smoke test passed.");
+  console.log(`Runtime MCP and WebSocket smoke test passed on ${platformKey}.`);
 } finally {
   await stopChild(child);
   await waitForBrokerShutdown(port);

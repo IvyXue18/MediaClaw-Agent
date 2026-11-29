@@ -85,7 +85,7 @@ test("the marketplace ships native launchers for POSIX and Windows hosts", () =>
   assert.match(fs.readFileSync(posixLauncher, "utf8"), /PLUGIN_DATA/);
   assert.match(fs.readFileSync(posixLauncher, "utf8"), /Linux-aarch64/);
   assert.match(fs.readFileSync(posixLauncher, "utf8"), /linux-arm64-musl/);
-  assert.match(fs.readFileSync(windowsLauncher, "utf8"), /windows-arm64\.exe/);
+  assert.match(fs.readFileSync(windowsLauncher, "utf8"), /MC_ENGINE_PLATFORM=windows-arm64/);
   assert.match(fs.readFileSync(windowsLauncher, "utf8"), /Get-FileHash/);
   assert.match(
     fs.readFileSync(windowsLauncher, "utf8"),

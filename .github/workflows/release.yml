@@ -1,5 +1,9 @@
-name: Release standalone Agent runtime
+name: Release MediaClaw Agent
 
+# The Agent ships as source in this package and runs on the official Bun engine that the platform
+# launchers download, pin by SHA-256 (plugins/mediaclaw/contracts/bun-engine.json) and cache per
+# Bun version. A release therefore builds nothing: it proves the tagged package starts through the
+# launcher on every platform, then publishes the release notes.
 on:
   push:
     tags:
@@ -7,8 +11,6 @@ on:
 
 permissions:
   contents: write
-  id-token: write
-  attestations: write
 
 jobs:
   verify-source:
@@ -26,37 +28,20 @@ jobs:
           npm run check
           test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
 
-  build-and-smoke:
+  launcher-smoke:
     needs: verify-source
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-15
-            target: bun-darwin-arm64
-            asset: mediaclaw-agent-darwin-arm64
-          - runner: macos-15-intel
-            target: bun-darwin-x64-baseline
-            asset: mediaclaw-agent-darwin-x64
-          - runner: ubuntu-24.04-arm
-            target: bun-linux-arm64
-            asset: mediaclaw-agent-linux-arm64
-          - runner: ubuntu-24.04
-            target: bun-linux-x64-baseline
-            asset: mediaclaw-agent-linux-x64
-          - runner: ubuntu-24.04-arm
-            target: bun-linux-arm64-musl
-            asset: mediaclaw-agent-linux-arm64-musl
-          - runner: ubuntu-24.04
-            target: bun-linux-x64-baseline-musl
-            asset: mediaclaw-agent-linux-x64-musl
-          - runner: windows-11-arm
-            target: bun-windows-arm64
-            asset: mediaclaw-agent-windows-arm64.exe
-          - runner: windows-2025
-            target: bun-windows-x64-baseline
-            asset: mediaclaw-agent-windows-x64.exe
+        runner:
+          - macos-15
+          - macos-15-intel
+          - ubuntu-24.04
+          - ubuntu-24.04-arm
+          - windows-2025
+          - windows-11-arm
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -64,101 +49,48 @@ jobs:
         with:
           node-version: 22
 
-      - name: Set up Bun baseline runtime for Windows x64
-        if: ${{ matrix.target == 'bun-windows-x64-baseline' }}
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-download-url: https://github.com/oven-sh/bun/releases/download/bun-v1.3.13/bun-windows-x64-baseline.zip
+      # The default Windows shell is PowerShell 7, which hands its module path down to the launcher.
+      # The runner context is not available in a job-level env, only in step-level env.
+      - name: Download the engine and start MCP through the platform launcher
+        env:
+          MEDIACLAW_AGENT_ENGINE_HOME: ${{ runner.temp }}/mediaclaw-engine
+        run: node tests/launcher-smoke.mjs
 
-      - name: Set up Bun
-        if: ${{ matrix.target != 'bun-windows-x64-baseline' }}
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.3.13
+      - name: Smoke test MCP, Broker and browser WebSocket transport on the engine
+        env:
+          MEDIACLAW_AGENT_ENGINE_HOME: ${{ runner.temp }}/mediaclaw-engine
+        run: node tests/runtime-smoke.mjs
 
-      - name: Build standalone runtime
-        shell: bash
-        run: |
-          mkdir -p dist
-          target_flag="--target=${{ matrix.target }}"
-          if [ "${{ matrix.target }}" = "bun-windows-x64-baseline" ]; then
-            # The installed Bun is already the official baseline runtime. Native
-            # compilation embeds it directly and avoids Bun re-downloading the
-            # same archive through its cross-compile target fetcher.
-            target_flag=""
-          fi
-          for attempt in 1 2 3; do
-            if bun build --compile $target_flag plugins/mediaclaw/scripts/runtime-entry.mjs --outfile dist/${{ matrix.asset }}; then
-              exit 0
-            fi
-            if [ "$attempt" -eq 3 ]; then
-              echo "Standalone runtime build failed after $attempt attempts." >&2
-              exit 1
-            fi
-            echo "Standalone runtime build attempt $attempt failed; retrying transient target download." >&2
-            sleep $((attempt * 5))
-          done
+      # Users who cannot reach GitHub depend on the mirror alone, so a release whose pinned engine is
+      # missing or different there must not be published.
+      - name: Engine from the domestic mirror only
+        run: node tests/launcher-smoke.mjs --sources mirror
 
-      # bun build --compile writes the bundle into the executable without
-      # re-signing it, so the embedded signature no longer matches. macOS 27
-      # kills such a process at launch; earlier releases tolerated it. Re-sign
-      # ad hoc and fail the release if the signature is not strictly valid.
-      # This runs before attestation and upload, so checksums.txt covers the
-      # signed file.
-      - name: Re-sign macOS runtime
-        if: ${{ runner.os == 'macOS' }}
-        run: |
-          codesign --force --sign - dist/${{ matrix.asset }}
-          codesign --verify --strict --verbose=2 dist/${{ matrix.asset }}
-
-      - name: Smoke test MCP and browser WebSocket transport
-        if: ${{ !contains(matrix.asset, 'musl') }}
-        run: node tests/standalone-runtime-smoke.mjs dist/${{ matrix.asset }}
-
-      - name: Smoke test marketplace platform launcher
-        if: ${{ !contains(matrix.asset, 'musl') }}
-        run: node tests/launcher-smoke.mjs dist/${{ matrix.asset }}
-
-      - name: Smoke test Alpine MCP, WebSocket, and platform launcher
-        if: ${{ contains(matrix.asset, 'musl') }}
-        shell: bash
-        run: |
-          docker run --rm --volume "$GITHUB_WORKSPACE:/work" --workdir /work node:22-alpine \
-            node tests/standalone-runtime-smoke.mjs dist/${{ matrix.asset }}
-          docker run --rm --volume "$GITHUB_WORKSPACE:/work" --workdir /work node:22-alpine \
-            node tests/launcher-smoke.mjs dist/${{ matrix.asset }}
-
-      - name: Attest runtime provenance
-        uses: actions/attest-build-provenance@v2
-        with:
-          subject-path: dist/${{ matrix.asset }}
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.asset }}
-          path: dist/${{ matrix.asset }}
-          if-no-files-found: error
-          retention-days: 7
-
-  release:
-    needs: build-and-smoke
-    runs-on: ubuntu-24.04
+  launcher-smoke-alpine:
+    needs: verify-source
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - ubuntu-24.04
+          - ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-
-      - name: Create checksums
-        shell: bash
+      # node:22-alpine has BusyBox wget and unzip and no curl, the launcher's minimal download path.
+      - name: Download the musl engine and smoke test MCP, Broker and WebSocket
         run: |
-          cd dist
-          sha256sum mediaclaw-agent-* > checksums.txt
+          docker run --rm --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
+            --env MEDIACLAW_AGENT_ENGINE_HOME=/tmp/mediaclaw-engine node:22-alpine \
+            sh -c "node tests/launcher-smoke.mjs && node tests/runtime-smoke.mjs && node tests/launcher-smoke.mjs --sources mirror"
 
-      - name: Create platform runtime manifest
-        run: node scripts/create-runtime-manifest.mjs dist/runtime-manifest.json
+  release:
+    needs: [launcher-smoke, launcher-smoke-alpine]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
 
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
@@ -166,7 +98,3 @@ jobs:
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           make_latest: ${{ contains(github.ref_name, '-') && 'false' || 'true' }}
-          files: |
-            dist/mediaclaw-agent-*
-            dist/checksums.txt
-            dist/runtime-manifest.json
