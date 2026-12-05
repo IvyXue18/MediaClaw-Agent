@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.4 — 待发布（候选）
+
+配套 `0.4.4` 浏览器插件，同时兼容 `0.4.0` 及以上版本；Gemini 桌面端与 Antigravity 宿主图标与接入面板需要插件 `0.4.4`。
+
+- 新增两个宿主：**Gemini 桌面端**（本地 MCP 手动配置，支持启动器 `--host gemini-desktop` 传参）与 **Antigravity**（`~/.gemini/config/mcp_config.json`，覆盖 Antigravity App/IDE、Gemini 桌面端内置入口与 `agy` CLI）。
+- 修复新建 Adapter 进程触发重复配对握手、短暂掉线与侧边栏闪烁：已认证且设备签名未变时不再重复广播握手、并发握手合并、短命进程注销保留宽限窗口、`mediaclaw_connection_status` 在握手窗口内短暂等待，并把本机 WebSocket 限流从 180 提到 600/分钟。
+
 ## 0.4.3 — 2026-11-29
 
 配套浏览器插件 0.4.0 及以上（插件这次没有更新，仍为 0.4.2）。从这一版起，社媒虾的插件和 Agent 共用一条版本号：哪个部分有改动就用下一个版本号发布，没改动的部分不跟着发版，所以两边的版本号可能不同。
