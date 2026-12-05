@@ -12,6 +12,7 @@ import {
 } from "./agent-update.mjs";
 import {
   agentHostDeviceDisplayName,
+  applyHostCliArgs,
   detectAgentHostKey,
   isSupportedAgentHost,
   normalizeAgentHostKey,
@@ -85,6 +86,7 @@ function hostDisplayName(hostKey) {
   return agentHostDeviceDisplayName(hostKey);
 }
 
+applyHostCliArgs(process.argv.slice(2), process.env);
 const hostKey = normalizeAgentHostKey(detectHostKey());
 const agentChannel = detectAgentChannel();
 if (!isSupportedAgentHost(hostKey)) {

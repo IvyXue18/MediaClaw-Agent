@@ -4,7 +4,7 @@ import http from "node:http";
 const WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_CLIENT_FRAME_BYTES = 1024 * 1024;
 const MAX_HTTP_REQUEST_BODY_BYTES = 1024 * 1024;
-const MAX_MESSAGES_PER_MINUTE = 180;
+const MAX_MESSAGES_PER_MINUTE = 600;
 
 function isAllowedWebSocketOrigin(origin) {
   const normalized = String(origin || "").trim();

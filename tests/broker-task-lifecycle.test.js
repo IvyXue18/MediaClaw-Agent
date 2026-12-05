@@ -32,6 +32,9 @@ async function startBroker({
   cancelTimeoutMs = 1_000,
   captureStartAckTimeoutMs = 45_000,
   watchdogIntervalMs = 5_000,
+  adapterTtlMs,
+  adapterSweepMs,
+  announceCoalesceMs,
 }) {
   const child = spawn(
     process.execPath,
@@ -46,6 +49,15 @@ async function startBroker({
           captureStartAckTimeoutMs,
         ),
         MEDIACLAW_TASK_WATCHDOG_INTERVAL_MS: String(watchdogIntervalMs),
+        ...(adapterTtlMs !== undefined
+          ? {MEDIACLAW_AGENT_ADAPTER_TTL_MS: String(adapterTtlMs)}
+          : {}),
+        ...(adapterSweepMs !== undefined
+          ? {MEDIACLAW_AGENT_ADAPTER_SWEEP_MS: String(adapterSweepMs)}
+          : {}),
+        ...(announceCoalesceMs !== undefined
+          ? {MEDIACLAW_HANDSHAKE_ANNOUNCE_COALESCE_MS: String(announceCoalesceMs)}
+          : {}),
       },
       stdio: ["ignore", "pipe", "pipe"],
     },
@@ -310,10 +322,17 @@ async function post(port, pathName, payload) {
   return await response.json();
 }
 
-async function registerAdapter(port, {agentChannel = "release"} = {}) {
+async function registerAdapter(
+  port,
+  {
+    hostKey = "codex",
+    displayName = "Lifecycle Test Agent",
+    agentChannel = "release",
+  } = {},
+) {
   const registration = await post(port, "/v1/adapters/register", {
-    hostKey: "codex",
-    displayName: "Lifecycle Test Agent",
+    hostKey,
+    displayName,
     adapterVersion: "0.3.0-rc.2",
     agentChannel,
     collectionApprovalTransport: "mcp-elicitation-v1",
@@ -1114,4 +1133,229 @@ test("an interrupted request stops only the tasks its conversation started after
 
   const invalid = await post(f.port, "/v1/mcp", {token: f.registration.token, method: "mediaclaw/stop-request-tasks", params: {since: "not a date"}});
   assert.equal(invalid.ok, false);
+});
+
+test("re-registering adapters for an authenticated host does not re-announce device.hello or drop the session", async (t) => {
+  const port = 27400 + Math.floor(Math.random() * 80);
+  const stateDirectory = await mkdtemp(path.join(tmpdir(), "mediaclaw-no-rehandshake-"));
+  const broker = await startBroker({port, stateDirectory});
+  t.after(async () => {
+    await stopChild(broker);
+    await rm(stateDirectory, {recursive: true, force: true});
+  });
+
+  const first = await registerAdapter(port, {
+    hostKey: "workbuddy",
+    displayName: "MediaClaw Agent (WorkBuddy)",
+  });
+  const extension = await connectExtension(port, first.device.deviceId);
+  t.after(() => extension.socket.close());
+  await extension.waitFor((message) => message.type === "broker.hello");
+  const initialStatus = await callTool(port, first.token, "mediaclaw_connection_status");
+  assert.equal(initialStatus.structuredContent.connected, true);
+  const initialSessionId = initialStatus.structuredContent.extension.sessionId;
+  const initialHelloCount = extension.messagesOfType("device.hello").length;
+
+  for (let index = 0; index < 3; index += 1) {
+    const next = await registerAdapter(port, {
+      hostKey: "workbuddy",
+      displayName: "MediaClaw Agent (WorkBuddy)",
+    });
+    const status = await callTool(port, next.token, "mediaclaw_connection_status");
+    assert.equal(status.structuredContent.connected, true);
+    assert.equal(status.structuredContent.extension.sessionId, initialSessionId);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(
+    extension.messagesOfType("device.hello").length,
+    initialHelloCount,
+    "already-authenticated host must not trigger redundant device.hello handshakes",
+  );
+
+  await registerAdapter(port, {
+    hostKey: "workbuddy",
+    displayName: "WorkBuddy Updated",
+  });
+  const updatedHello = await extension.waitFor(
+    (message) =>
+      message.type === "device.hello" &&
+      message.device?.displayName === "WorkBuddy Updated",
+    2_000,
+  );
+  assert.equal(updatedHello.device.deviceId, first.device.deviceId);
+});
+
+test("short-lived adapters keep the session during the TTL grace window and send device.offline once after expiry", async (t) => {
+  const port = 27500 + Math.floor(Math.random() * 80);
+  const stateDirectory = await mkdtemp(path.join(tmpdir(), "mediaclaw-adapter-grace-"));
+  const broker = await startBroker({
+    port,
+    stateDirectory,
+    adapterTtlMs: 250,
+    adapterSweepMs: 50,
+  });
+  t.after(async () => {
+    await stopChild(broker);
+    await rm(stateDirectory, {recursive: true, force: true});
+  });
+
+  const first = await registerAdapter(port, {hostKey: "workbuddy"});
+  const extension = await connectExtension(port, first.device.deviceId);
+  t.after(() => extension.socket.close());
+  await extension.waitFor((message) => message.type === "broker.hello");
+  const initialHelloCount = extension.messagesOfType("device.hello").length;
+
+  await post(port, "/v1/adapters/unregister", {token: first.token});
+  await new Promise((resolve) => setTimeout(resolve, 110));
+  assert.equal(extension.messagesOfType("device.offline").length, 0);
+
+  const second = await registerAdapter(port, {hostKey: "workbuddy"});
+  const status = await callTool(port, second.token, "mediaclaw_connection_status");
+  assert.equal(status.structuredContent.connected, true);
+  assert.equal(extension.messagesOfType("device.hello").length, initialHelloCount);
+
+  await post(port, "/v1/adapters/unregister", {token: second.token});
+  await extension.waitFor(
+    (message) => message.type === "device.offline" && message.deviceId === first.device.deviceId,
+    2_000,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 160));
+  assert.equal(
+    extension.messagesOfType("device.offline").length,
+    1,
+    "expired host must emit device.offline only once instead of every sweep tick",
+  );
+});
+
+test("mediaclaw_connection_status waits briefly for an in-flight handshake and returns promptly on awaiting_approval", async (t) => {
+  const port = 27600 + Math.floor(Math.random() * 80);
+  const stateDirectory = await mkdtemp(path.join(tmpdir(), "mediaclaw-handshake-wait-"));
+  const broker = await startBroker({port, stateDirectory});
+  t.after(async () => {
+    await stopChild(broker);
+    await rm(stateDirectory, {recursive: true, force: true});
+  });
+
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/extension`);
+  t.after(() => socket.close());
+  await new Promise((resolve, reject) => {
+    socket.addEventListener("open", resolve, {once: true});
+    socket.addEventListener("error", reject, {once: true});
+  });
+  socket.addEventListener("message", (event) => {
+    const message = JSON.parse(String(event.data));
+    if (message.type !== "device.hello") return;
+    if (message.device?.host === "workbuddy") {
+      setTimeout(() => {
+        socket.send(JSON.stringify({
+          type: "extension.hello",
+          protocolVersion: "3",
+          deviceId: message.device.deviceId,
+          sessionId: `session-${message.device.deviceId}`,
+          extensionId: "test-extension",
+          extensionVersion: "0.4.2",
+        }));
+      }, 80);
+    } else if (message.device?.host === "codex") {
+      setTimeout(() => {
+        socket.send(JSON.stringify({
+          type: "pairing.awaiting_approval",
+          deviceId: message.device.deviceId,
+        }));
+      }, 40);
+    }
+  });
+
+  const workbuddy = await registerAdapter(port, {hostKey: "workbuddy"});
+  const connected = await callTool(port, workbuddy.token, "mediaclaw_connection_status");
+  assert.equal(connected.structuredContent.connected, true);
+  assert.equal(connected.structuredContent.awaitingPairing, false);
+
+  const startedAt = Date.now();
+  const codex = await registerAdapter(port, {hostKey: "codex"});
+  const pending = await callTool(port, codex.token, "mediaclaw_connection_status");
+  assert.equal(pending.structuredContent.connected, false);
+  assert.equal(pending.structuredContent.awaitingPairing, true);
+  assert.ok(Date.now() - startedAt < 1_000, "awaiting_approval should settle status check immediately");
+});
+
+test("re-registering an unapproved host immediately after awaiting_approval can re-initiate pairing", async (t) => {
+  const port = 27700 + Math.floor(Math.random() * 80);
+  const stateDirectory = await mkdtemp(path.join(tmpdir(), "mediaclaw-re-pair-"));
+  const broker = await startBroker({port, stateDirectory, announceCoalesceMs: 5_000});
+  t.after(async () => {
+    await stopChild(broker);
+    await rm(stateDirectory, {recursive: true, force: true});
+  });
+
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/extension`);
+  t.after(() => socket.close());
+  let helloCount = 0;
+  socket.addEventListener("message", (event) => {
+    const message = JSON.parse(String(event.data));
+    if (message.type !== "device.hello") return;
+    helloCount += 1;
+    if (helloCount === 1) {
+      socket.send(JSON.stringify({
+        type: "pairing.awaiting_approval",
+        deviceId: message.device.deviceId,
+      }));
+    } else {
+      socket.send(JSON.stringify({
+        type: "extension.hello",
+        protocolVersion: "3",
+        deviceId: message.device.deviceId,
+        sessionId: `session-${helloCount}`,
+        extensionId: "test-extension",
+        extensionVersion: "0.4.2",
+      }));
+    }
+  });
+  await new Promise((resolve, reject) => {
+    socket.addEventListener("open", resolve, {once: true});
+    socket.addEventListener("error", reject, {once: true});
+  });
+
+  const first = await registerAdapter(port, {hostKey: "codex"});
+  const pending = await callTool(port, first.token, "mediaclaw_connection_status");
+  assert.equal(pending.structuredContent.connected, false);
+  assert.equal(pending.structuredContent.awaitingPairing, true);
+
+  // Immediately re-register inside the 5s coalesce window (e.g. after user rejected or card expired).
+  const second = await registerAdapter(port, {hostKey: "codex"});
+  const recovered = await callTool(port, second.token, "mediaclaw_connection_status");
+  assert.equal(recovered.structuredContent.connected, true);
+  assert.equal(helloCount, 2);
+});
+
+test("extension takeover clears stale sessions from the previous socket before re-announcing returning hosts", async (t) => {
+  const port = 27800 + Math.floor(Math.random() * 80);
+  const stateDirectory = await mkdtemp(path.join(tmpdir(), "mediaclaw-takeover-"));
+  const broker = await startBroker({port, stateDirectory});
+  t.after(async () => {
+    await stopChild(broker);
+    await rm(stateDirectory, {recursive: true, force: true});
+  });
+
+  const hostA = await registerAdapter(port, {hostKey: "workbuddy"});
+  const hostB = await registerAdapter(port, {hostKey: "codex"});
+  const oldExt = await connectExtension(port, hostA.device.deviceId, {extensionId: "same-ext"});
+  t.after(() => oldExt.socket.close());
+  await oldExt.waitFor((message) => message.type === "broker.hello");
+  assert.equal((await callTool(port, hostA.token, "mediaclaw_connection_status")).structuredContent.connected, true);
+
+  // Host A unregisters into its grace window; a newer socket for the same extension takes over via host B.
+  await post(port, "/v1/adapters/unregister", {token: hostA.token});
+  const newExt = await connectExtension(port, hostB.device.deviceId, {extensionId: "same-ext"});
+  t.after(() => newExt.socket.close());
+  await newExt.waitFor((message) => message.type === "broker.hello");
+  assert.equal((await callTool(port, hostB.token, "mediaclaw_connection_status")).structuredContent.connected, true);
+
+  // Host A returns during its grace window: the new socket must receive device.hello (not reuse oldExt's session).
+  await registerAdapter(port, {hostKey: "workbuddy"});
+  const announcedToNewExt = await newExt.waitFor(
+    (message) => message.type === "device.hello" && message.device?.deviceId === hostA.device.deviceId,
+    2_000,
+  );
+  assert.equal(announcedToNewExt.device.deviceId, hostA.device.deviceId);
 });

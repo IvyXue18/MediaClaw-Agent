@@ -70,6 +70,14 @@ const ADAPTER_SWEEP_INTERVAL_MS = Number(
 const BROKER_IDLE_TIMEOUT_MS = Number(
   process.env.MEDIACLAW_AGENT_BROKER_IDLE_MS || 5 * 60_000,
 );
+const HANDSHAKE_ANNOUNCE_COALESCE_MS = Math.max(
+  0,
+  Number(process.env.MEDIACLAW_HANDSHAKE_ANNOUNCE_COALESCE_MS || 2_000),
+);
+const HANDSHAKE_WAIT_MS = Math.max(
+  0,
+  Number(process.env.MEDIACLAW_HANDSHAKE_WAIT_MS || 1_500),
+);
 const MAX_RESULT_TRANSFER_CHUNKS = 1024;
 const MAX_RESULT_TRANSFER_CHARS = 32 * 1024 * 1024;
 const PROFILE_COLLECTION_PLAN_TTL_MS = 15 * 60 * 1000;
@@ -172,6 +180,10 @@ const requestContext = new AsyncLocalStorage();
 const adapters = new Map();
 const adapterTokens = new Map();
 const deviceSessions = new Map();
+const deviceSessionSignatures = new Map();
+const awaitingApprovalDevices = new Set();
+const peerDeviceAnnouncements = new WeakMap();
+const handshakeWaiters = new Map();
 const METHOD_BY_ID = new Map(
   METHOD_REGISTRY.methods.map((method) => [method.id, method]),
 );
@@ -459,21 +471,132 @@ function disconnectIncompatibleExtension(adapter) {
   }
   const rejectedPeer = extensionPeer;
   deviceSessions.delete(adapter.identity.deviceId);
+  deviceSessionSignatures.delete(adapter.identity.deviceId);
+  awaitingApprovalDevices.delete(adapter.identity.deviceId);
   extensionPeer = null;
   extensionInfo = null;
+  settleHandshakeWaiters(adapter.identity.deviceId);
   rejectedPeer?.close(
     1008,
     "The local MediaClaw Agent candidate only accepts a local browser extension",
   );
 }
 
-function announceAdapter(adapter) {
+function adapterAnnouncementSignature(adapter) {
+  return [
+    adapter.identity.publicKey,
+    adapter.displayName,
+    adapter.adapterVersion,
+    adapter.agentChannel,
+  ].join("\n");
+}
+
+function recordPeerAnnouncement(peer, adapter, at = Date.now()) {
+  let announced = peerDeviceAnnouncements.get(peer);
+  if (!announced) {
+    announced = new Map();
+    peerDeviceAnnouncements.set(peer, announced);
+  }
+  announced.set(adapter.identity.deviceId, {
+    signature: adapterAnnouncementSignature(adapter),
+    at,
+  });
+}
+
+function settleHandshakeWaiters(deviceId = "") {
+  if (!deviceId) {
+    for (const waiters of handshakeWaiters.values()) {
+      for (const resolve of waiters) resolve();
+    }
+    handshakeWaiters.clear();
+    return;
+  }
+  const waiters = handshakeWaiters.get(deviceId);
+  if (!waiters) return;
+  handshakeWaiters.delete(deviceId);
+  for (const resolve of waiters) resolve();
+}
+
+function latestPeerAnnouncementAt(deviceId) {
+  let latest = 0;
   for (const peer of extensionPeers) {
+    const entry = peerDeviceAnnouncements.get(peer)?.get(deviceId);
+    if (entry && entry.at > latest) latest = entry.at;
+  }
+  return latest;
+}
+
+async function waitForInFlightHandshake(adapter) {
+  if (!adapter || HANDSHAKE_WAIT_MS <= 0) return;
+  const deviceId = adapter.identity.deviceId;
+  if (
+    extensionPeers.size === 0 ||
+    (extensionPeer && adapterSession(adapter)) ||
+    awaitingApprovalDevices.has(deviceId)
+  ) {
+    return;
+  }
+  const announcedAt = latestPeerAnnouncementAt(deviceId);
+  if (!announcedAt) return;
+  const remainingMs = announcedAt + HANDSHAKE_WAIT_MS - Date.now();
+  if (remainingMs <= 0) return;
+  await new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const waiters = handshakeWaiters.get(deviceId);
+      if (waiters) {
+        waiters.delete(done);
+        if (waiters.size === 0) handshakeWaiters.delete(deviceId);
+      }
+      resolve();
+    };
+    const timer = setTimeout(done, remainingMs);
+    timer.unref?.();
+    let waiters = handshakeWaiters.get(deviceId);
+    if (!waiters) {
+      waiters = new Set();
+      handshakeWaiters.set(deviceId, waiters);
+    }
+    waiters.add(done);
+  });
+}
+
+function announceAdapter(adapter) {
+  const deviceId = adapter.identity.deviceId;
+  const signature = adapterAnnouncementSignature(adapter);
+  const activeSessionCurrent = Boolean(
+    extensionPeer &&
+    adapterSession(adapter) &&
+    deviceSessionSignatures.get(deviceId) === signature,
+  );
+  const now = Date.now();
+  let announcedAny = false;
+  for (const peer of extensionPeers) {
+    if (peer === extensionPeer && activeSessionCurrent) {
+      continue;
+    }
+    const previous = peerDeviceAnnouncements.get(peer)?.get(deviceId);
+    if (
+      previous &&
+      previous.signature === signature &&
+      !awaitingApprovalDevices.has(deviceId) &&
+      now - previous.at < HANDSHAKE_ANNOUNCE_COALESCE_MS
+    ) {
+      continue;
+    }
+    announcedAny = true;
+    recordPeerAnnouncement(peer, adapter, now);
     peer.send({
       type: "device.hello",
       protocolVersion: PROTOCOL_VERSION,
       device: publicDevice(adapter),
     });
+  }
+  if (announcedAny) {
+    awaitingApprovalDevices.delete(deviceId);
   }
 }
 
@@ -3634,6 +3757,19 @@ function handleExtensionMessage(message = {}, peer = null) {
     });
     return;
   }
+  if (message.type === "pairing.awaiting_approval") {
+    const deviceId = normalizeText(message.deviceId, 160);
+    if (
+      deviceId &&
+      getAdapterByDeviceId(deviceId) &&
+      !deviceSessions.has(deviceId) &&
+      (!extensionPeer || peer === extensionPeer)
+    ) {
+      awaitingApprovalDevices.add(deviceId);
+      settleHandshakeWaiters(deviceId);
+    }
+    return;
+  }
   if (message.type === "extension.hello") {
     const deviceId = normalizeText(message.deviceId, 160);
     const adapter = getAdapterByDeviceId(deviceId);
@@ -3667,7 +3803,12 @@ function handleExtensionMessage(message = {}, peer = null) {
       return;
     }
     if (extensionPeer && extensionPeer !== peer) {
-      extensionPeer.close(
+      const previousPeer = extensionPeer;
+      deviceSessions.clear();
+      deviceSessionSignatures.clear();
+      awaitingApprovalDevices.clear();
+      resultTransfers.clear();
+      previousPeer.close(
         1012,
         "The same MediaClaw extension opened a newer connection",
       );
@@ -3689,6 +3830,9 @@ function handleExtensionMessage(message = {}, peer = null) {
       sessionId,
       hostKey: adapter.hostKey,
     });
+    deviceSessionSignatures.set(deviceId, adapterAnnouncementSignature(adapter));
+    awaitingApprovalDevices.delete(deviceId);
+    settleHandshakeWaiters(deviceId);
     pumpQueue();
     return;
   }
@@ -3760,10 +3904,18 @@ function handleExtensionMessage(message = {}, peer = null) {
 
 function handleExtensionClose(peer) {
   extensionPeers.delete(peer);
+  peerDeviceAnnouncements.delete(peer);
+  if (extensionPeers.size === 0) {
+    awaitingApprovalDevices.clear();
+    settleHandshakeWaiters();
+  }
   if (extensionPeer !== peer) return;
   extensionPeer = null;
   extensionInfo = null;
   deviceSessions.clear();
+  deviceSessionSignatures.clear();
+  awaitingApprovalDevices.clear();
+  settleHandshakeWaiters();
   resultTransfers.clear();
   for (const cancellation of pendingTaskCancellations.values()) {
     cancellation.resolve({
@@ -8444,6 +8596,7 @@ async function handleToolCall(params = {}) {
   }
 
   if (name === "mediaclaw_connection_status") {
+    await waitForInFlightHandshake(adapter);
     const session = adapterSession(adapter);
     const connected = Boolean(extensionPeer && session);
     const awaitingPairing = Boolean(
@@ -8722,6 +8875,7 @@ function unregisterAdapter(payload = {}) {
     if (request.status === "pending" && request.instanceId === tokenState.instanceId && request.adapter === adapter) closeCollectionApproval(request, "cancelled");
   }
   adapter?.instances.delete(tokenState.instanceId);
+  if (adapter) adapter.lastSeenAt = Date.now();
   adapterTokens.delete(token);
   return {ok: true, unregistered: true};
 }
@@ -8859,14 +9013,19 @@ const websocketServer = createLoopbackWebSocketServer({
   onHttpRequest: handleBridgeHttpRequest,
   onConnection(peer) {
     extensionPeers.add(peer);
+    const activeAdapters = [...adapters.values()].filter(
+      (adapter) => adapter.instances.size > 0,
+    );
+    const now = Date.now();
+    for (const adapter of activeAdapters) {
+      recordPeerAnnouncement(peer, adapter, now);
+    }
     peer.send({
       type: "broker.hello",
       serverName: "MediaClaw Agent Broker",
       serverVersion: SERVER_VERSION,
       protocolVersion: PROTOCOL_VERSION,
-      devices: [...adapters.values()]
-        .filter((adapter) => adapter.instances.size > 0)
-        .map(publicDevice),
+      devices: activeAdapters.map(publicDevice),
     });
   },
   onMessage: handleExtensionMessage,
@@ -8909,10 +9068,18 @@ const adapterSweepTimer = setInterval(() => {
       adapterTokens.delete(instance.token);
     }
     if (adapter.instances.size > 0) continue;
+    if ((adapter.lastSeenAt || 0) >= staleBefore) continue;
     const deviceId = adapter.identity.deviceId;
-    deviceSessions.delete(deviceId);
+    const hadSession = deviceSessions.delete(deviceId);
+    deviceSessionSignatures.delete(deviceId);
+    const hadAwaiting = awaitingApprovalDevices.delete(deviceId);
+    settleHandshakeWaiters(deviceId);
     for (const peer of extensionPeers) {
-      peer.send({type: "device.offline", deviceId});
+      const wasAnnounced =
+        peerDeviceAnnouncements.get(peer)?.delete(deviceId) === true;
+      if (hadSession || hadAwaiting || wasAnnounced) {
+        peer.send({type: "device.offline", deviceId});
+      }
     }
   }
   const hasActiveAdapter = [...adapters.values()].some(
