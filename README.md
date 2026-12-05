@@ -1,10 +1,10 @@
 # MediaClaw Agent
 
-MediaClaw Agent 是 [MediaClaw](https://mediaclaw.app) 的官方 Agent 接入包，面向 Codex、WorkBuddy、豆包工作、Claude Code、Grok Build、Grok Bot（云电脑）、DeepSeek Harness 和 Cursor 提供安装入口。连接成功后，你可以直接使用 MediaClaw 浏览器插件已经提供的内容采集、资料读取和社媒研究能力，并继续完成选题、策划与内容创作。
+MediaClaw Agent 是 [MediaClaw](https://mediaclaw.app) 的官方 Agent 接入包，面向 Codex、WorkBuddy、豆包工作、Claude Code、Grok Build、Grok Bot（云电脑）、DeepSeek Harness、Cursor、Gemini 桌面端和 Antigravity 提供安装入口。连接成功后，你可以直接使用 MediaClaw 浏览器插件已经提供的内容采集、资料读取和社媒研究能力，并继续完成选题、策划与内容创作。
 
 它不能单独使用：你还需要安装 MediaClaw 浏览器插件、完成有效会员验证，并在浏览器中批准当前 Agent。设备配对与平台登录是接入前提；任务范围、费用和执行结果应在 Agent 对话中说明。
 
-> 当前正式版本为 [`0.4.3`](https://github.com/IvyXue18/MediaClaw-Agent/releases/tag/v0.4.3)（GitHub Latest），支持上述八个宿主和 TikTok，请配合 MediaClaw 浏览器插件 `0.4.0` 或更新版本使用。已安装旧版的用户直接说“升级 MediaClaw Agent”即可；豆包工作从官方接入教程获取升级提示词。各项能力以当前宿主和浏览器插件连接后返回的结果为准。
+> 当前正式版本为 [`0.4.3`](https://github.com/IvyXue18/MediaClaw-Agent/releases/tag/v0.4.3)（GitHub Latest），支持上述十个宿主和 TikTok，请配合 MediaClaw 浏览器插件 `0.4.0` 或更新版本使用。已安装旧版的用户直接说“升级 MediaClaw Agent”即可；豆包工作和 Gemini 桌面端从官方接入教程获取升级提示词。各项能力以当前宿主和浏览器插件连接后返回的结果为准。
 
 ## 可以做什么
 
@@ -42,7 +42,7 @@ Agent 接管需要有效会员。逐字稿等计费能力还会在执行前展�
 
 ## 自动检查 Agent 更新
 
-每个新会话第一次使用 MediaClaw 时，Agent 会检查官方稳定版。你也可以在 Codex、WorkBuddy、Claude Code、Grok Build、Grok Bot、DeepSeek Harness 或 Cursor 的 MediaClaw 对话里直接说：
+每个新会话第一次使用 MediaClaw 时，Agent 会检查官方稳定版。你也可以在 Codex、WorkBuddy、Claude Code、Grok Build、Grok Bot、DeepSeek Harness、Cursor 或 Antigravity 的 MediaClaw 对话里直接说：
 
 > 升级 MediaClaw Agent。
 
@@ -64,7 +64,7 @@ Agent 接管需要有效会员。逐字稿等计费能力还会在执行前展�
 
 在[官方接入教程](https://mediaclaw.app/docs/agent/setup)选择当前宿主及“安装”“修复”或“升级”，复制对应提示词发给该宿主 Agent。豆包工作由 Agent 准备配置，再由你保存连接器；Grok Bot 在自己的云电脑上安装。
 
-八个宿主的提示词统一维护在 [install-prompts.json](plugins/mediaclaw/contracts/install-prompts.json)，由[提示词接口](https://api.mediaclaw.app/api/agent-prompts)提供给浏览器插件和官网。`revision` 是提示词修订编号，`agentVersion` 才是目标 Agent 版本；更新安装指引不代表发布了新的 Agent 运行时。修复和升级都会核对官方来源、正式渠道及实际运行版本，并保留已有设备身份与数据。
+十个宿主的提示词统一维护在 [install-prompts.json](plugins/mediaclaw/contracts/install-prompts.json)，由[提示词接口](https://api.mediaclaw.app/api/agent-prompts)提供给浏览器插件和官网。`revision` 是提示词修订编号，`agentVersion` 才是目标 Agent 版本；更新安装指引不代表发布了新的 Agent 运行时。修复和升级都会核对官方来源、正式渠道及实际运行版本，并保留已有设备身份与数据。
 
 各宿主标识、连接器配置和排查方法见[安装与连接](docs/INSTALLATION.md)。
 

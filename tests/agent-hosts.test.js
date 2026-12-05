@@ -10,6 +10,7 @@ import {
   agentHostDeviceDisplayName,
   agentHostDisplayName,
   agentHostSupportsAutomaticUpdate,
+  applyHostCliArgs,
   detectAgentHostKey,
   isSupportedAgentHost,
   normalizeAgentHostKey,
@@ -26,6 +27,8 @@ test("Agent hosts resolve canonical keys and retained aliases from one registry"
     "grok-bot",
     "deepseek-harness",
     "cursor",
+    "gemini-desktop",
+    "antigravity",
   ]);
   assert.equal(normalizeAgentHostKey("codebuddy"), "workbuddy");
   assert.equal(normalizeAgentHostKey("doubao"), "doubao-work");
@@ -43,6 +46,10 @@ test("Agent hosts resolve canonical keys and retained aliases from one registry"
   assert.equal(normalizeAgentHostKey("dsh"), "deepseek-harness");
   assert.equal(normalizeAgentHostKey("deepseek_harness"), "deepseek-harness");
   assert.equal(normalizeAgentHostKey("cursor-agent"), "cursor");
+  assert.equal(normalizeAgentHostKey("gemini"), "gemini-desktop");
+  assert.equal(normalizeAgentHostKey("gemini_app"), "gemini-desktop");
+  assert.equal(normalizeAgentHostKey("agy"), "antigravity");
+  assert.equal(normalizeAgentHostKey("antigravity_cli"), "antigravity");
 });
 
 test("Agent host registry owns user-facing identity and update capabilities", () => {
@@ -73,6 +80,22 @@ test("Agent host registry owns user-facing identity and update capabilities", ()
   assert.equal(agentHostSupportsAutomaticUpdate("cursor"), true);
   assert.equal(agentHostDisplayName("cursor_cli"), "Cursor");
   assert.equal(agentHostDeviceDisplayName("cursor"), "MediaClaw Agent (Cursor)");
+  assert.equal(agentHostSupportsAutomaticUpdate("gemini-desktop"), false);
+  assert.equal(agentHostDisplayName("gemini"), "Gemini 桌面端");
+  assert.equal(agentHostDeviceDisplayName("gemini-desktop"), "MediaClaw Agent (Gemini 桌面端)");
+  assert.equal(agentHostSupportsAutomaticUpdate("antigravity"), true);
+  assert.equal(agentHostDisplayName("agy"), "Antigravity");
+  assert.equal(agentHostDeviceDisplayName("antigravity"), "MediaClaw Agent (Antigravity)");
+});
+
+test("CLI --host arguments populate host identity without overriding explicit env vars", () => {
+  const fromSplit = applyHostCliArgs(["--host", "gemini-desktop"], {});
+  assert.equal(detectAgentHostKey(fromSplit), "gemini-desktop");
+  const fromEquals = applyHostCliArgs(["--host=antigravity", "--device-name=Custom Name"], {});
+  assert.equal(detectAgentHostKey(fromEquals), "antigravity");
+  assert.equal(fromEquals.MEDIACLAW_AGENT_DEVICE_NAME, "Custom Name");
+  const explicit = applyHostCliArgs(["--host", "gemini-desktop"], {MEDIACLAW_AGENT_HOST: "antigravity"});
+  assert.equal(detectAgentHostKey(explicit), "antigravity");
 });
 
 test("Agent host detection keeps explicit connector identity authoritative", () => {
@@ -163,7 +186,7 @@ test("Adapter startup rejects an unsupported explicit host", () => {
     timeout: 3000,
   }), (error) => {
     assert.equal(error.status, 1);
-    assert.match(String(error.stderr), /MediaClaw Agent only supports: codex, workbuddy, doubao-work, claude, grok-build, grok-bot, deepseek-harness, cursor/);
+    assert.match(String(error.stderr), /MediaClaw Agent only supports: codex, workbuddy, doubao-work, claude, grok-build, grok-bot, deepseek-harness, cursor, gemini-desktop, antigravity/);
     return true;
   });
 });

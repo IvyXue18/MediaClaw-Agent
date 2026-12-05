@@ -83,6 +83,37 @@ const AGENT_HOST_DEFINITIONS = Object.freeze([
     automaticUpdate: true,
     updateSource: "git_checkout",
   }),
+  // Gemini Desktop stores custom local MCP servers in its own SQLite store without separate env fields.
+  Object.freeze({
+    key: "gemini-desktop",
+    aliases: Object.freeze([
+      "gemini-desktop",
+      "gemini_desktop",
+      "geminidesktop",
+      "gemini-app",
+      "gemini_app",
+      "gemini",
+    ]),
+    displayName: "Gemini 桌面端",
+    deviceDisplayName: "MediaClaw Agent (Gemini 桌面端)",
+    automaticUpdate: false,
+  }),
+  // Antigravity (Gemini.app built-in Antigravity, standalone App/IDE, and agy CLI) shares ~/.gemini/config/mcp_config.json.
+  Object.freeze({
+    key: "antigravity",
+    aliases: Object.freeze([
+      "antigravity",
+      "agy",
+      "antigravity-cli",
+      "antigravity_cli",
+      "antigravity-ide",
+      "antigravity_ide",
+    ]),
+    displayName: "Antigravity",
+    deviceDisplayName: "MediaClaw Agent (Antigravity)",
+    automaticUpdate: true,
+    updateSource: "git_checkout",
+  }),
 ]);
 
 const AGENT_HOST_BY_KEY = new Map(
@@ -133,6 +164,32 @@ export function agentHostSupportsAutomaticUpdate(value) {
 // "git_checkout" hosts update by pulling the cloned official repository the launcher runs from.
 export function agentHostUpdateSource(value) {
   return getAgentHostDefinition(value)?.updateSource || "marketplace";
+}
+
+export function applyHostCliArgs(argv = process.argv.slice(2), env = process.env) {
+  let host = "";
+  let deviceName = "";
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = String(argv[index] ?? "");
+    if (token === "--host" && index + 1 < argv.length) {
+      host = String(argv[index + 1] ?? "").trim();
+      index += 1;
+    } else if (token.startsWith("--host=")) {
+      host = token.slice("--host=".length).trim();
+    } else if (token === "--device-name" && index + 1 < argv.length) {
+      deviceName = String(argv[index + 1] ?? "").trim();
+      index += 1;
+    } else if (token.startsWith("--device-name=")) {
+      deviceName = token.slice("--device-name=".length).trim();
+    }
+  }
+  if (host && !String(env.MEDIACLAW_AGENT_HOST || "").trim()) {
+    env.MEDIACLAW_AGENT_HOST = host;
+  }
+  if (deviceName && !String(env.MEDIACLAW_AGENT_DEVICE_NAME || "").trim()) {
+    env.MEDIACLAW_AGENT_DEVICE_NAME = deviceName;
+  }
+  return env;
 }
 
 export function detectAgentHostKey(env = process.env) {

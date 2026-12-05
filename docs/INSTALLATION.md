@@ -1,6 +1,6 @@
 # 安装与连接 MediaClaw Agent
 
-MediaClaw Agent 需要与 MediaClaw 浏览器插件配合使用。普通用户不需要自行配置端口、令牌或运行服务。当前正式版本为 `0.4.3`（GitHub Latest），支持 Codex、WorkBuddy、豆包工作、Claude Code、Grok Build、Grok Bot（云电脑）、DeepSeek Harness 和 Cursor，需要配套 MediaClaw 浏览器插件 `0.4.0` 或更新版本。实际可用能力以连接后返回的结果为准。
+MediaClaw Agent 需要与 MediaClaw 浏览器插件配合使用。普通用户不需要自行配置端口、令牌或运行服务。当前正式版本为 `0.4.3`（GitHub Latest），支持 Codex、WorkBuddy、豆包工作、Claude Code、Grok Build、Grok Bot（云电脑）、DeepSeek Harness、Cursor、Gemini 桌面端和 Antigravity，需要配套 MediaClaw 浏览器插件 `0.4.0` 或更新版本。实际可用能力以连接后返回的结果为准。
 
 ## 第一步：准备浏览器插件
 
@@ -20,7 +20,7 @@ Agent 配对请使用 Chrome / Edge 137 或以上版本，建议更新到最新�
 以下安装操作由 Agent 执行：
 
 1. **Codex、WorkBuddy、Claude Code**：用宿主自身的插件管理工具或 CLI 注册官方 `IvyXue18/MediaClaw-Agent` 为 `mediaclaw-agent` marketplace，再安装 `mediaclaw@mediaclaw-agent`。同名市场已存在时先核对来源并刷新；若仍指向旧本地目录或其他来源，仅移除这一个旧市场注册，按官方来源重新注册并重新安装，保留其他市场和插件。通过宿主列表核对来源、安装路径、启用状态和版本 `0.4.3`；不得手写安装注册文件。WorkBuddy 每次调用 CLI 都须使用实际用户数据目录，见下方排查说明。
-2. **豆包工作、Grok Build、Grok Bot、DeepSeek Harness、Cursor**：先把官方仓库 `https://github.com/IvyXue18/MediaClaw-Agent.git` 的默认分支克隆到长期目录：本机为 `~/.mediaclaw/MediaClaw-Agent`，Windows 为 `%USERPROFILE%\.mediaclaw\MediaClaw-Agent`；Grok Bot 为 `/workspace/mediaclaw/MediaClaw-Agent`。已有目录先核对 origin 为官方地址、工作区无未保存改动，再从官方地址更新到当前正式版；之前固定在预发布标签的目录同样更新到正式版。有本地改动时保留原目录，在另一个长期目录准备正式版，也不要修改开发源码仓。然后按下方宿主说明配置 STDIO：命令指向该目录下 `plugins/mediaclaw/scripts/launch-agent.cmd` 的绝对路径，Grok Bot 使用 `plugins/mediaclaw/scripts/launch-agent`。这些正式启动器会自动下载并校验当前版本的原生运行时，不使用 `launch-agent-local.cmd`，不需要用户安装 Node。
+2. **豆包工作、Grok Build、Grok Bot、DeepSeek Harness、Cursor、Gemini 桌面端、Antigravity**：先把官方仓库 `https://github.com/IvyXue18/MediaClaw-Agent.git` 的默认分支克隆到长期目录：本机为 `~/.mediaclaw/MediaClaw-Agent`，Windows 为 `%USERPROFILE%\.mediaclaw\MediaClaw-Agent`；Grok Bot 为 `/workspace/mediaclaw/MediaClaw-Agent`。已有目录先核对 origin 为官方地址、工作区无未保存改动，再从官方地址更新到当前正式版；之前固定在预发布标签的目录同样更新到正式版。有本地改动时保留原目录，在另一个长期目录准备正式版，也不要修改开发源码仓。然后按下方宿主说明配置 STDIO：命令指向该目录下 `plugins/mediaclaw/scripts/launch-agent.cmd` 的绝对路径，Grok Bot 使用 `plugins/mediaclaw/scripts/launch-agent`，Gemini 桌面端追加 `--host gemini-desktop` 参数。这些正式启动器会自动下载并校验当前版本的原生运行时，不使用 `launch-agent-local.cmd`，不需要用户安装 Node。
 3. 重开需要重开的宿主，用 MCP 握手或连接状态核对实际 Adapter 版本为 `0.4.3`，且宿主标识与下表一致。运行的仍是旧版本、仅清单版本变了、或工具尚未加载时，都不能宣布安装完成。连接器工具已注册也不等于浏览器已配对；继续按“批准连接”核查。
 
 | 宿主 | `MEDIACLAW_AGENT_HOST` | 设备显示名 |
@@ -33,6 +33,8 @@ Agent 配对请使用 Chrome / Edge 137 或以上版本，建议更新到最新�
 | Grok Bot（云电脑） | `grok-bot` | `MediaClaw Agent (Grok Bot 云电脑)` |
 | DeepSeek Harness | `deepseek-harness` | `MediaClaw Agent (DeepSeek Harness)` |
 | Cursor | `cursor` | `MediaClaw Agent (Cursor)` |
+| Gemini 桌面端 | `gemini-desktop` | `MediaClaw Agent (Gemini 桌面端)` |
+| Antigravity | `antigravity` | `MediaClaw Agent (Antigravity)` |
 
 marketplace 安装由包内清单提供这些环境变量。直连配置只新增或更新 MediaClaw 自己的条目，不覆盖整个配置文件；如曾把 DeepSeek 配成 `workbuddy`，应改回 `deepseek-harness`，保留真正的 WorkBuddy 配置。各宿主会使用各自身份并分别请求配对。
 
@@ -86,6 +88,14 @@ DeepSeek Harness 没有插件市场，使用官方 `@deepseek-ai/dsh-mcp-client`
 
 Cursor 的编辑器和 `cursor-agent` 命令行共用用户级 `~/.cursor/mcp.json`，配一次两边都能用，并共用同一个设备身份。Agent 按上方步骤把官方仓库保存在 `~/.mediaclaw/MediaClaw-Agent`，备份后只新增或替换 `mcpServers.mediaclaw`：`command` 为该目录下 `plugins/mediaclaw/scripts/launch-agent.cmd` 的绝对路径，`env` 设置 `MEDIACLAW_AGENT_HOST: "cursor"` 与 `MEDIACLAW_AGENT_DEVICE_NAME: "MediaClaw Agent (Cursor)"`；不要写进项目的 `.cursor/mcp.json`。用 `cursor-agent mcp list-tools mediaclaw` 确认工具，编辑器中在 Cursor Settings → MCP 确认已启用，新开 Agent 对话后即可配对。之后说“升级 MediaClaw Agent”即可自动更新。
 
+### Antigravity
+
+Antigravity（包含 Gemini 桌面端右上角进入的 Antigravity、独立 Antigravity App / IDE 和 `agy` 命令行）共用用户级 `~/.gemini/config/mcp_config.json`，配一次各端通用并共用同一个设备身份。Agent 按上方步骤把官方仓库保存在 `~/.mediaclaw/MediaClaw-Agent`，备份后只在 `~/.gemini/config/mcp_config.json` 中新增或替换 `mcpServers.mediaclaw`：`command` 为该目录下 `plugins/mediaclaw/scripts/launch-agent.cmd` 的绝对路径，`env` 设置 `MEDIACLAW_AGENT_HOST: "antigravity"` 与 `MEDIACLAW_AGENT_DEVICE_NAME: "MediaClaw Agent (Antigravity)"`；不要写进项目 `.agents/mcp_config.json` 或旧路径 `~/.gemini/antigravity/mcp_config.json`。同时可将 `plugins/mediaclaw/skills/mediaclaw-content-research` 注册到 `~/.gemini/config/skills/mediaclaw-content-research`。新开对话（必要时重启 Antigravity / Gemini 桌面端，命令行则重新运行 `agy`）即可配对。之后说“升级 MediaClaw Agent”即可自动更新。
+
+### Gemini 桌面端
+
+Gemini 桌面端（「对话 / 任务」）的「关联的应用」与 Antigravity 的 `mcp_config.json` 互相独立，不支持自动改写配置。在 Gemini 桌面端 → 左侧「自定义」→ 顶部「关联应用」→ 右上角「+ 自定义」→「本地 MCP」中手动填写：服务器名称 `mediaclaw`，命令为 `<MediaClaw-Agent绝对路径>/plugins/mediaclaw/scripts/launch-agent.cmd --host gemini-desktop`（启动器自动设置 `MEDIACLAW_AGENT_HOST=gemini-desktop` 与 `MEDIACLAW_AGENT_DEVICE_NAME=MediaClaw Agent (Gemini 桌面端)`），展开「沙盒设置」选择**「完整访问权限」**（默认沙盒不放行 `~/.mediaclaw`），点击「下一步」并在确认页勾选后点击「关联」。使用本地 MCP 工具时，请切换到**「任务」模式**，或在普通新对话中输入 `@mediaclaw` 提及。
+
 ### Grok Bot（云电脑）
 
 Grok Bot 在自己的云电脑上工作，浏览器插件和 Agent 都安装在那台云电脑里，用户本地电脑不需要安装。持久文件统一放在 `/workspace/mediaclaw`：
@@ -128,7 +138,7 @@ Grok Bot 在自己的云电脑上工作，浏览器插件和 Agent 都安装在�
 
 ## 后续更新
 
-在已有 MediaClaw 的 Codex、WorkBuddy、Claude Code、Grok Build、Grok Bot、DeepSeek Harness 或 Cursor 对话中直接说“升级 MediaClaw Agent”即可；已安装 `0.3.1` 或 0.4 预发布版的用户都会更新到当前正式版。这句话本身代表明确授权；Agent 会自行刷新官方 marketplace 或官方仓库目录、安装、核验版本并保存原任务，不向用户展示或要求用户执行终端、CLI、斜杠命令、缓存清理或路径操作。
+在已有 MediaClaw 的 Codex、WorkBuddy、Claude Code、Grok Build、Grok Bot、DeepSeek Harness、Cursor 或 Antigravity 对话中直接说“升级 MediaClaw Agent”即可；已安装 `0.3.1` 或 0.4 预发布版的用户都会更新到当前正式版。这句话本身代表明确授权；Agent 会自行刷新官方 marketplace 或官方仓库目录、安装、核验版本并保存原任务，不向用户展示或要求用户执行终端、CLI、斜杠命令、缓存清理或路径操作。
 
 安装完成后必须完全退出并重新打开当前宿主。运行中的旧对话不能热加载新 Skill/MCP，同一进程里再建对话也不能作为新版生效证据。重开后只有状态显示新版已经真实激活，才会自动继续原任务；已有设备批准默认复用。正式版更新只跟随正式 Release，不跟随 prerelease。
 

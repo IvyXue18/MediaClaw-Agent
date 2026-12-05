@@ -11,9 +11,9 @@ const forPurposes = (host, check) => {
   for (const purpose of INSTALL_PROMPT_PURPOSES) check(catalog.hosts[host][purpose], purpose);
 };
 
-test("the single catalog supports the runtime's eight hosts and all three purposes", () => {
+test("the single catalog supports the runtime's ten hosts and all three purposes", () => {
   assert.deepEqual(Object.keys(catalog.hosts), SUPPORTED_AGENT_HOST_KEYS);
-  assert.equal(SUPPORTED_AGENT_HOST_KEYS.length, 8);
+  assert.equal(SUPPORTED_AGENT_HOST_KEYS.length, 10);
   assert.deepEqual(validateInstallPrompts(catalog, {expectedAgentVersion: contract.serverVersion}), []);
 });
 
@@ -54,13 +54,13 @@ test("source and field size limits match the backend, including UTF-8 JSON bytes
     for (const purpose of INSTALL_PROMPT_PURPOSES) value.hosts.codex[purpose] = padded;
     value.hosts.codex.displayName = "A".repeat(80);
   });
-  assert.deepEqual(validateInstallPrompts(exactPrompt), []);
+  assert.deepEqual(validateInstallPrompts(exactPrompt, {sourceText: "{}"}), []);
   const oversizedPrompt = structuredClone(exactPrompt);
   for (const purpose of INSTALL_PROMPT_PURPOSES) oversizedPrompt.hosts.codex[purpose] += "文";
-  assert.ok(validateInstallPrompts(oversizedPrompt).some((error) => /30000/.test(error)));
+  assert.ok(validateInstallPrompts(oversizedPrompt, {sourceText: "{}"}).some((error) => /30000/.test(error)));
   const oversizedName = structuredClone(exactPrompt);
   oversizedName.hosts.codex.displayName += "A";
-  assert.ok(validateInstallPrompts(oversizedName).some((error) => /displayName/.test(error)));
+  assert.ok(validateInstallPrompts(oversizedName, {sourceText: "{}"}).some((error) => /displayName/.test(error)));
   for (const field of ["displayName", ...INSTALL_PROMPT_PURPOSES]) {
     assert.ok(validateInstallPrompts(mutate((value) => { value.hosts.codex[field] += "\u0000"; })).some((error) => /NUL/.test(error)));
   }
@@ -256,6 +256,26 @@ test("Cursor keeps one user-level connector shared with the CLI", () => {
     assert.match(prompt, /cursor-agent mcp list-tools mediaclaw/);
     assert.match(prompt, /不要写进项目的 \.cursor\/mcp\.json/);
     assert.match(prompt, /Cursor Settings → MCP/);
+  });
+});
+
+test("Gemini Desktop uses local MCP manual setup with --host arg, full-access sandbox and task/@ hint", () => {
+  forPurposes("gemini-desktop", (prompt) => {
+    assert.match(prompt, /本地 MCP/);
+    assert.match(prompt, /launch-agent\.cmd --host gemini-desktop/);
+    assert.match(prompt, /完整访问权限/);
+    assert.match(prompt, /任务.*模式/);
+    assert.match(prompt, /@mediaclaw/);
+    assert.match(prompt, /不要把配置写进 Antigravity 的 ~\/\.gemini\/config\/mcp_config\.json/);
+  });
+});
+
+test("Antigravity uses user-level ~/.gemini/config/mcp_config.json and rejects legacy path", () => {
+  forPurposes("antigravity", (prompt) => {
+    assert.match(prompt, /~\/\.gemini\/config\/mcp_config\.json/);
+    assert.match(prompt, /~\/\.gemini\/config\/skills\/mediaclaw-content-research/);
+    assert.match(prompt, /不要写到旧路径 ~\/\.gemini\/antigravity\/mcp_config\.json/);
+    assert.match(prompt, /不要写进项目的 \.agents\/mcp_config\.json/);
   });
 });
 
