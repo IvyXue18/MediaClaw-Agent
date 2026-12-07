@@ -182,6 +182,19 @@ async function ensureBroker() {
   throw new Error("MediaClaw Broker 启动超时，请检查本机端口 17373");
 }
 
+async function requestLegacyBrokerUpgrade() {
+  try {
+    await fetchJson("/v1/adapters/register", {
+      hostKey: "codex",
+      adapterVersion: SERVER_VERSION,
+      instanceId: "broker-upgrade-handoff",
+    });
+    return false;
+  } catch (probeError) {
+    return probeError?.code === "BROKER_RESTART_REQUIRED";
+  }
+}
+
 async function registerAdapter() {
   if (adapterToken && registration) return registration;
   if (registrationPromise) return registrationPromise;
@@ -201,7 +214,14 @@ async function registerAdapter() {
         registrationPayload,
       );
     } catch (error) {
-      if (error?.code !== "BROKER_RESTART_REQUIRED") throw error;
+      let shouldRestartBroker = error?.code === "BROKER_RESTART_REQUIRED";
+      if (!shouldRestartBroker && error?.code === "UNSUPPORTED_AGENT_HOST") {
+        // Older Brokers (e.g. 0.4.3) check host allowlist before version upgrade,
+        // so newly added hosts (gemini-desktop / antigravity) trigger the older
+        // Broker's version handoff via a legacy host key before re-registering.
+        shouldRestartBroker = await requestLegacyBrokerUpgrade();
+      }
+      if (!shouldRestartBroker) throw error;
       const deadline = Date.now() + BROKER_START_TIMEOUT_MS;
       while (Date.now() < deadline && (await brokerHealth())) {
         await delay(100);

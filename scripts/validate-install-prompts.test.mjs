@@ -266,6 +266,7 @@ test("Gemini Desktop uses local MCP manual setup with --host arg, full-access sa
     assert.match(prompt, /完整访问权限/);
     assert.match(prompt, /任务.*模式/);
     assert.match(prompt, /@mediaclaw/);
+    assert.match(prompt, /不要要求用户把隐藏目录 ~\/\.mediaclaw 添加为“已连接文件夹”/);
     assert.match(prompt, /不要把配置写进 Antigravity 的 ~\/\.gemini\/config\/mcp_config\.json/);
   });
 });
