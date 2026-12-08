@@ -1724,8 +1724,8 @@ function prepareCollectionArguments(toolName, input) {
     if (args.platform === "xiaoyuzhou" && urls.length > 0) {
       for (const rawUrl of urls) {
         const parsed = new URL(rawUrl);
-        if (!/^\/episode\/[a-zA-Z0-9_-]+(?:\/|$)/.test(parsed.pathname)) {
-          throw new Error("小宇宙仅支持单集详情页链接（https://www.xiaoyuzhoufm.com/episode/...），暂不支持播客主页或首页链接");
+        if (!/^\/episode\/[a-zA-Z0-9_-]+\/?$/.test(parsed.pathname)) {
+          throw new Error("小宇宙仅支持单集详情页链接（https://www.xiaoyuzhoufm.com/episode/...），暂不支持播客主页、子路径或首页链接");
         }
       }
     }

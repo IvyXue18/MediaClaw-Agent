@@ -1361,21 +1361,30 @@ test("Xiaoyuzhou links infer the xiaoyuzhou platform for single episode, comment
     await f.call("mediaclaw_capture_search_basic", {keyword: "播客", platform: "xiaoyuzhou"}),
     /INVALID|PLATFORM|VALIDATION/,
   );
-  // Podcast profile URLs must be rejected at plan time on both single-note and profile-plan tools (even when platform is omitted).
+  // Podcast profile URLs and extra episode subpaths must be rejected at plan time (with valid userGoal).
   const podcastUrl = "https://www.xiaoyuzhoufm.com/podcast/6a028cc3f83a21c67c102515";
+  const episodeSubpathUrl = "https://www.xiaoyuzhoufm.com/episode/6b08e9fdf847e2c6dbccd306/comments";
   for (const [toolName, args] of [
     ["mediaclaw_capture_note", {url: podcastUrl}],
     ["mediaclaw_capture_comments", {url: podcastUrl}],
     ["mediaclaw_deep_collect", {urls: [podcastUrl]}],
+    ["mediaclaw_capture_note", {url: episodeSubpathUrl}],
   ]) {
-    const res = await f.call("mediaclaw_prepare_collection", {toolName, arguments: args});
-    assert.equal(res.isError, true, `${toolName} should reject podcast URL`);
+    const res = await f.call("mediaclaw_prepare_collection", {
+      toolName,
+      arguments: args,
+      userGoal: "验证小宇宙仅允许单集详情链接",
+    });
+    assert.equal(res.isError, true, `${toolName} should reject non-episode URL`);
+    assert.match(JSON.stringify(res), /仅支持单集详情页链接/);
   }
   const profilePlanRes = await f.call("mediaclaw_prepare_profile_collection", {
     profileUrl: podcastUrl,
     requestedFields: ["account_profile"],
+    userGoal: "验证小宇宙不支持播客主页采集",
   });
   assert.equal(profilePlanRes.isError, true, "profile collection must reject Xiaoyuzhou podcast URL even without platform arg");
+  assert.match(JSON.stringify(profilePlanRes), /暂不支持账号主页采集/);
   assert.equal(f.starts.length, 0);
 });
 
