@@ -646,7 +646,7 @@ function keywordExpansionQueryLimit(suffixLetters) {
 
 function normalizePlatform(value) {
   const platform = String(value || "xiaohongshu").trim().toLowerCase();
-  if (platform === "douyin" || platform === "tiktok") return platform;
+  if (platform === "douyin" || platform === "tiktok" || platform === "xiaoyuzhou") return platform;
   return "xiaohongshu";
 }
 
@@ -744,6 +744,7 @@ const SEARCH_FILTER_CAPABILITIES = Object.freeze({
   }),
   // TikTok search exposes no native filter the plugin can apply; only neutral values pass.
   tiktok: Object.freeze({}),
+  xiaoyuzhou: Object.freeze({}),
 });
 
 const SEARCH_FILTER_NEUTRAL_VALUES = Object.freeze({
@@ -1673,6 +1674,7 @@ function collectionUrlPlatform(url) {
   if (belongsTo("douyin.com") || belongsTo("iesdouyin.com")) return "douyin";
   if (belongsTo("xiaohongshu.com") || belongsTo("xhslink.com")) return "xiaohongshu";
   if (belongsTo("tiktok.com")) return "tiktok";
+  if (belongsTo("xiaoyuzhoufm.com")) return "xiaoyuzhou";
   return null;
 }
 
@@ -1834,7 +1836,7 @@ function createCollectionPlan({userGoal, toolName, arguments: input = {}, replac
     toolName,
     arguments: structuredClone(args),
     scope,
-    confirmationPrompt: `建议执行：${title}。平台：${scope.platform === "xiaohongshu" ? "小红书" : scope.platform === "douyin" ? "抖音" : scope.platform === "tiktok" ? "TikTok" : scope.platform}。来源：${scope.targets.join("、")}。${scope.filterSummary ? `筛选：${scope.filterSummary}。` : ""}${scope.browserActions.join("；")}。获取：${scope.fields.join("、")}。${commentRiskNotice}请确认是否按此方案执行；未收到你的明确同意前不会开始。`,
+    confirmationPrompt: `建议执行：${title}。平台：${scope.platform === "xiaohongshu" ? "小红书" : scope.platform === "douyin" ? "抖音" : scope.platform === "tiktok" ? "TikTok" : scope.platform === "xiaoyuzhou" ? "小宇宙" : scope.platform}。来源：${scope.targets.join("、")}。${scope.filterSummary ? `筛选：${scope.filterSummary}。` : ""}${scope.browserActions.join("；")}。获取：${scope.fields.join("、")}。${commentRiskNotice}请确认是否按此方案执行；未收到你的明确同意前不会开始。`,
   };
   collectionPlans.set(plan.planId, plan);
   return {
@@ -7200,7 +7202,7 @@ const tools = [
       type: "object",
       properties: {
         url: {type: "string"},
-        platform: {type: "string", enum: ["xiaohongshu", "douyin", "tiktok"]},
+        platform: {type: "string", enum: ["xiaohongshu", "douyin", "tiktok", "xiaoyuzhou"]},
         includeComments: {type: "boolean", default: false},
         commentsPerItemLimit: {
           type: "integer",
@@ -7782,7 +7784,7 @@ const tools = [
         },
         platform: {
           type: "string",
-          enum: ["xiaohongshu", "douyin", "tiktok"],
+          enum: ["xiaohongshu", "douyin", "tiktok", "xiaoyuzhou"],
           default: "xiaohongshu",
         },
         includeComments: {type: "boolean", default: false},
@@ -7805,7 +7807,7 @@ const tools = [
         url: {type: "string"},
         platform: {
           type: "string",
-          enum: ["xiaohongshu", "douyin", "tiktok"],
+          enum: ["xiaohongshu", "douyin", "tiktok", "xiaoyuzhou"],
           default: "xiaohongshu",
         },
         limit: {type: "integer", minimum: 1, maximum: 500, default: 30},
@@ -7828,7 +7830,7 @@ const tools = [
         url: {type: "string"},
         platform: {
           type: "string",
-          enum: ["xiaohongshu", "douyin", "tiktok"],
+          enum: ["xiaohongshu", "douyin", "tiktok", "xiaoyuzhou"],
           default: "xiaohongshu",
         },
         limit: {type: "integer", minimum: 1, maximum: 500, default: 60},
@@ -7968,7 +7970,7 @@ const tools = [
       properties: {
         platform: {
           type: "string",
-          enum: ["xiaohongshu", "douyin", "tiktok"],
+          enum: ["xiaohongshu", "douyin", "tiktok", "xiaoyuzhou"],
         },
         recordType: {
           type: "string",

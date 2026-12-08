@@ -1336,3 +1336,30 @@ test("cleanup previews and confirmations preserve full scope and never write the
   assert.equal(stale.structuredContent.error.code, "CLEAR_PREVIEW_STALE");
   assert.equal(f.starts[1].task.options.confirmationToken, preview.confirmationToken);
 });
+
+test("Xiaoyuzhou links infer the xiaoyuzhou platform for single episode, comments, and deep collection only", async (t) => {
+  const f = await fixture(t);
+  const episodeUrl = "https://www.xiaoyuzhoufm.com/episode/6b08e9fdf847e2c6dbccd306";
+  for (const [toolName, args] of [
+    ["mediaclaw_capture_note", {url: episodeUrl}],
+    ["mediaclaw_capture_comments", {url: episodeUrl}],
+    ["mediaclaw_deep_collect", {urls: [episodeUrl]}],
+  ]) {
+    const plan = await f.prepare(toolName, args);
+    assert.equal(plan.arguments.platform, "xiaoyuzhou", toolName);
+    assert.equal(plan.scope.platform, "xiaoyuzhou", toolName);
+    assert.match(JSON.stringify(plan.confirmation), /平台：小宇宙/);
+  }
+  failsWith(
+    await f.call("mediaclaw_capture_profile_basic", {
+      profileUrl: "https://www.xiaoyuzhoufm.com/podcast/6a028cc3f83a21c67c102515",
+      platform: "xiaoyuzhou",
+    }),
+    /INVALID|PLATFORM|VALIDATION/,
+  );
+  failsWith(
+    await f.call("mediaclaw_capture_search_basic", {keyword: "播客", platform: "xiaoyuzhou"}),
+    /INVALID|PLATFORM|VALIDATION/,
+  );
+  assert.equal(f.starts.length, 0);
+});
