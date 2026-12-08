@@ -1361,6 +1361,21 @@ test("Xiaoyuzhou links infer the xiaoyuzhou platform for single episode, comment
     await f.call("mediaclaw_capture_search_basic", {keyword: "播客", platform: "xiaoyuzhou"}),
     /INVALID|PLATFORM|VALIDATION/,
   );
+  // Podcast profile URLs must be rejected at plan time on both single-note and profile-plan tools (even when platform is omitted).
+  const podcastUrl = "https://www.xiaoyuzhoufm.com/podcast/6a028cc3f83a21c67c102515";
+  for (const [toolName, args] of [
+    ["mediaclaw_capture_note", {url: podcastUrl}],
+    ["mediaclaw_capture_comments", {url: podcastUrl}],
+    ["mediaclaw_deep_collect", {urls: [podcastUrl]}],
+  ]) {
+    const res = await f.call("mediaclaw_prepare_collection", {toolName, arguments: args});
+    assert.equal(res.isError, true, `${toolName} should reject podcast URL`);
+  }
+  const profilePlanRes = await f.call("mediaclaw_prepare_profile_collection", {
+    profileUrl: podcastUrl,
+    requestedFields: ["account_profile"],
+  });
+  assert.equal(profilePlanRes.isError, true, "profile collection must reject Xiaoyuzhou podcast URL even without platform arg");
   assert.equal(f.starts.length, 0);
 });
 

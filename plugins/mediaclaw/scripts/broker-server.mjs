@@ -791,9 +791,14 @@ function normalizeProfileCollectionPlatform(value, profileUrl = "") {
   const requested = normalizeText(value, 80).toLowerCase();
   const inferred = collectionUrlPlatform(profileUrl);
   if (requested && inferred && requested !== inferred) throw new Error("方案平台与主页链接不一致，请修改方案");
-  if (requested) return normalizePlatform(requested);
-  if (inferred) return inferred;
-  throw new Error("无法从主页链接识别平台，请先明确是小红书、抖音还是 TikTok");
+  const resolved = requested ? normalizePlatform(requested) : inferred;
+  if (!resolved) {
+    throw new Error("无法从主页链接识别平台，请先明确是小红书、抖音还是 TikTok");
+  }
+  if (!["xiaohongshu", "douyin", "tiktok"].includes(resolved)) {
+    throw new Error(`${resolved === "xiaoyuzhou" ? "小宇宙" : resolved}暂不支持账号主页采集，请使用单集链接（/episode/...）`);
+  }
+  return resolved;
 }
 
 function normalizeProfileCollectionFields(value, {allowEmpty = false} = {}) {
@@ -1715,6 +1720,14 @@ function prepareCollectionArguments(toolName, input) {
     const allowedPlatforms = definition.inputSchema.properties.platform.enum;
     if (Array.isArray(allowedPlatforms) && !allowedPlatforms.includes(args.platform)) {
       throw new Error(`${args.platform} 暂不支持 ${toolName}，可用平台：${allowedPlatforms.join("、")}`);
+    }
+    if (args.platform === "xiaoyuzhou" && urls.length > 0) {
+      for (const rawUrl of urls) {
+        const parsed = new URL(rawUrl);
+        if (!/^\/episode\/[a-zA-Z0-9_-]+(?:\/|$)/.test(parsed.pathname)) {
+          throw new Error("小宇宙仅支持单集详情页链接（https://www.xiaoyuzhoufm.com/episode/...），暂不支持播客主页或首页链接");
+        }
+      }
     }
   }
   if (Object.hasOwn(definition.inputSchema.properties, "timeRange")) {
@@ -7988,9 +8001,9 @@ const tools = [
         },
         contentType: {
           type: "string",
-          enum: ["all", "video", "image"],
+          enum: ["all", "video", "image", "audio"],
           default: "all",
-          description: "按全部作品、视频作品或图文作品筛选归档记录。",
+          description: "按全部作品、视频作品、图文作品或音频单集筛选归档记录。",
         },
         keyword: {type: "string", description: "匹配标题、正文、作者或链接"},
         offset: {type: "integer", minimum: 0, default: 0},
