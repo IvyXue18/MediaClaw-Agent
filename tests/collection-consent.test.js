@@ -1336,3 +1336,15 @@ test("cleanup previews and confirmations preserve full scope and never write the
   assert.equal(stale.structuredContent.error.code, "CLEAR_PREVIEW_STALE");
   assert.equal(f.starts[1].task.options.confirmationToken, preview.confirmationToken);
 });
+
+test("rednote.com and xhslink.cn URLs infer the xiaohongshu platform in collection plans", async (t) => {
+  const f = await fixture(t);
+  for (const url of [
+    "https://www.rednote.com/discovery/item/6b1662dd000000000901ac28",
+    "https://xhslink.cn/a/exampleShortLink",
+  ]) {
+    const prepared = await f.prepare("mediaclaw_capture_note", {url});
+    assert.equal(prepared.scope.platform, "xiaohongshu", url);
+    assert.deepEqual(prepared.scope.targets, [url]);
+  }
+});

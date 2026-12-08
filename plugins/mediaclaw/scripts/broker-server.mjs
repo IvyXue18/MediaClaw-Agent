@@ -1671,7 +1671,12 @@ function collectionUrlPlatform(url) {
   const hostname = new URL(url).hostname.toLowerCase();
   const belongsTo = (domain) => hostname === domain || hostname.endsWith(`.${domain}`);
   if (belongsTo("douyin.com") || belongsTo("iesdouyin.com")) return "douyin";
-  if (belongsTo("xiaohongshu.com") || belongsTo("xhslink.com")) return "xiaohongshu";
+  if (
+    belongsTo("xiaohongshu.com") ||
+    belongsTo("rednote.com") ||
+    belongsTo("xhslink.com") ||
+    belongsTo("xhslink.cn")
+  ) return "xiaohongshu";
   if (belongsTo("tiktok.com")) return "tiktok";
   return null;
 }
