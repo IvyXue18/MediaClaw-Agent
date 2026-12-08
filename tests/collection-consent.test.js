@@ -1363,3 +1363,15 @@ test("Xiaoyuzhou links infer the xiaoyuzhou platform for single episode, comment
   );
   assert.equal(f.starts.length, 0);
 });
+
+test("rednote.com and xhslink.cn URLs infer the xiaohongshu platform in collection plans", async (t) => {
+  const f = await fixture(t);
+  for (const url of [
+    "https://www.rednote.com/discovery/item/6b1662dd000000000901ac28",
+    "https://xhslink.cn/a/exampleShortLink",
+  ]) {
+    const prepared = await f.prepare("mediaclaw_capture_note", {url});
+    assert.equal(prepared.scope.platform, "xiaohongshu", url);
+    assert.deepEqual(prepared.scope.targets, [url]);
+  }
+});
